@@ -1,7 +1,5 @@
-const NODE_NAMES = ['tesla', 'yoga', 'contabo']
-
 /** Seed missing principals as ordinary upstream grants; leave operator-managed grants untouched. */
-export async function ensureAccessGrants(board, issuer) {
+export async function ensureAccessGrants(board, issuer, nodes = new Map()) {
   const existing = await board.grants()
   const hasPrincipal = (kind, matches) => existing.some((grant) =>
     grant.principals.some((principal) => principal.kind === kind && matches(principal)))
@@ -10,14 +8,15 @@ export async function ensureAccessGrants(board, issuer) {
   if (!hasPrincipal('all-users', () => true))
     initial.push({ principals: [{ kind: 'all-users' }], can: { '*': 'all' } })
 
-  for (const node of NODE_NAMES) {
+  // Grants name each node by its proven common_name (the service token's client_id).
+  for (const clientId of nodes.keys()) {
     const present = hasPrincipal('oidc', (principal) => {
       const commonName = principal.claims.common_name
       return principal.issuer === issuer
-        && (commonName === node || (Array.isArray(commonName) && commonName.includes(node)))
+        && (commonName === clientId || (Array.isArray(commonName) && commonName.includes(clientId)))
     })
     if (!present) initial.push({
-      principals: [{ kind: 'oidc', issuer, claims: { common_name: node } }],
+      principals: [{ kind: 'oidc', issuer, claims: { common_name: clientId } }],
       can: { 'babel/': ['read', 'post', 'label'] },
     })
   }

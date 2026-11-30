@@ -8,7 +8,8 @@ Set these non-secret values in Dokploy:
 
 - `BOARD_URL`: public HTTPS origin on the new Board subdomain.
 - `CLOUDFLARE_ACCESS_TEAM_DOMAIN`: the Access team origin (`https://<team>.cloudflareaccess.com`).
-- `CLOUDFLARE_ACCESS_AUD`: audience of the Access application protecting this origin.
+- `CLOUDFLARE_ACCESS_AUD`: the single audience of the babel-board Access application; a token with any other or extra audience is rejected.
+- `BOARD_ACCESS_NODES`: `tesla=<client_id>,yoga=<client_id>`. A node is identified only by the proven `common_name` of its Access JWT, which is its service token's client_id; the token's visible name is never trusted. A client_id not listed is rejected. Add Yoga when its token exists.
 - `BOARD_DATA_DIR=/data`, `PORT=3000`.
 
 Configure Cloudflare Access to require team login for people and service-token authentication for nodes, and to forward `Cf-Access-Jwt-Assertion` to the origin. Do not expose the Dokploy origin directly. The server validates the assertion signature against the cached team JWKS, its issuer, the application audience, and a required unexpired `exp` claim. Missing or invalid assertions are unauthenticated; a JWKS transport failure remains a server error.

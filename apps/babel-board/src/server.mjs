@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { board } from '@vercel/board/local-server'
 import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
-import { cloudflareAccess } from './access.mjs'
+import { cloudflareAccess, parseAccessNodes } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
@@ -16,6 +16,7 @@ const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
 const publicUrl = process.env.BOARD_URL
 const teamDomain = process.env.CLOUDFLARE_ACCESS_TEAM_DOMAIN
 const audience = process.env.CLOUDFLARE_ACCESS_AUD
+const nodes = parseAccessNodes(process.env.BOARD_ACCESS_NODES)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError('PORT must be a valid TCP port')
 if (!publicUrl || !teamDomain || !audience) throw new TypeError('BOARD_URL, CLOUDFLARE_ACCESS_TEAM_DOMAIN, and CLOUDFLARE_ACCESS_AUD are required')
 const boardUrl = new URL(publicUrl)
@@ -23,12 +24,12 @@ if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || 
   throw new TypeError('BOARD_URL must be the public https origin of the Board')
 
 const backend = local({ dir: dataDir })
-const access = cloudflareAccess({ teamDomain, audience })
+const access = cloudflareAccess({ teamDomain, audience, nodes })
 const app = board({ backend, authenticate: access, url: boardUrl.origin })
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
-await ensureAccessGrants(app, issuer)
+await ensureAccessGrants(app, issuer, nodes)
 
 // The upstream inspector keeps its own-board proxy; this wrapper sends that proxy through the
 // same Access verifier as every other API request, without modifying upstream inspector code.

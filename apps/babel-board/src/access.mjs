@@ -9,8 +9,21 @@ const claimFacts = (payload) => Object.fromEntries(
 
 const validName = (value) => typeof value === 'string' && value.length > 0 && value.length <= 180
 
+/** Parse BOARD_ACCESS_NODES: `tesla=<client_id>,yoga=<client_id>`. A node is known only by its service token's client_id. */
+export function parseAccessNodes(text) {
+  const nodes = new Map()
+  for (const entry of (text ?? '').split(',').map((part) => part.trim()).filter(Boolean)) {
+    const [name, clientId, extra] = entry.split('=').map((part) => part.trim())
+    if (extra !== undefined || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name ?? '') || !/^[A-Za-z0-9._-]{1,128}$/.test(clientId ?? ''))
+      throw new TypeError(`BOARD_ACCESS_NODES entry is not name=client_id: ${name ?? ''}`)
+    if ([...nodes.values()].includes(name) || nodes.has(clientId)) throw new TypeError(`BOARD_ACCESS_NODES repeats ${name}`)
+    nodes.set(clientId, name)
+  }
+  return nodes
+}
+
 /** Verify Cloudflare Access JWTs; identities and grants come only from signed claims. */
-export function cloudflareAccess({ teamDomain, audience }) {
+export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
   if (typeof teamDomain !== 'string' || typeof audience !== 'string' || !audience.trim() || audience !== audience.trim())
     throw new TypeError('Cloudflare Access team domain and app audience are required')
 
@@ -47,17 +60,21 @@ export function cloudflareAccess({ teamDomain, audience }) {
       throw error
     }
 
+    // One app, one audience: a token minted for several apps is not this board's.
+    const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
+    if (aud.length !== 1 || aud[0] !== audience) return null
     if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return null
     const expiresAt = new Date(payload.exp * 1000)
 
     if (payload.common_name !== undefined) {
       const commonName = payload.common_name
-      if (payload.type !== 'app' || typeof commonName !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(commonName)) return null
-      const node = encodeURIComponent(commonName)
+      // The proven common_name is the service token's client_id; the visible name is never trusted.
+      if (typeof commonName !== 'string' || !nodes.has(commonName)) return null
+      const node = nodes.get(commonName)
       return markVerified({
-        id: `oidc:${issuerName}:${node}`,
+        id: `oidc:${issuerName}:${encodeURIComponent(commonName)}`,
         kind: 'workflow',
-        handle: commonName,
+        handle: node,
         expiresAt,
         facts: { issuer: 'oidc', iss: issuer, claims: claimFacts(payload) },
       })
