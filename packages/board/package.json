@@ -60,6 +60,11 @@
       "types": "./dist/backend-local.d.mts",
       "default": "./dist/backend-local.mjs"
     },
+    "./local-server": {
+      "types": "./dist/local-server.d.mts",
+      "node": "./dist/local-server.mjs",
+      "default": "./dist/local-server.mjs"
+    },
     "./backend-postgres": {
       "types": "./dist/backend-postgres.d.mts",
       "default": "./dist/backend-postgres.mjs"
@@ -102,7 +107,6 @@
     "pretest": "tsdown --log-level warn"
   },
   "dependencies": {
-    "@vercel/oidc": "^3.8.9",
     "jose": "^6.2.12",
     "zod": "^4.6.5"
   },
@@ -129,6 +133,8 @@
     "@types/pg": "8.15.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vercel/oidc": "^3.8.9",
+    "@vercel/queue": "*",
     "@vercel/blob": "^2.9.0",
     "@vercel/connect": "^2.3.4",
     "ai": "^7.0.130",

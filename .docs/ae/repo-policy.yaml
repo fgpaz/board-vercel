@@ -1,0 +1,78 @@
+schema: ae-repo-policy/v1
+version: 1
+last_updated: "2026-11-30"
+
+repo:
+  kind: product
+  name: board-vercel
+  description: "Self-hosted fork of Board with Cloudflare Access identity and local persistence for Babel."
+  structure_rules:
+    - "Keep Board's upstream core changes minimal; put Babel-specific adapters and deployment wiring in clearly owned files."
+    - "The canonical repository documentation lives under .docs/wiki/."
+    - "Cloudflare Access is the only platform identity integration; do not add Vercel or Tailscale runtime coupling."
+    - "Never log or expose credential values; accept credentials only by approved reference."
+
+language:
+  policy_lang: English
+  docs_lang: Spanish
+  ux_orthography_rules:
+    - "Preserve Spanish accents and punctuation in user-facing documentation."
+
+tracker:
+  provider: None
+  none:
+    mode: local-only
+
+secrets:
+  vault: mkey
+  tool: teslita
+
+wrappers:
+  - name: teslita
+    script: teslita
+    precondition: "Use approved secret references only; never request or print secret values."
+    authority: repository policy
+
+wiki:
+  wiki_governance: .docs/wiki/00_governance.md
+  workspace_alias: board-vercel
+  paths_file: .docs/wiki/01_scope.md
+
+qa:
+  canon_paths:
+    - .docs/wiki/01_scope.md
+    - .docs/wiki/02_outcomes/
+    - .docs/wiki/03_architecture.md
+    - .docs/wiki/04_flows/
+    - .docs/wiki/05_requirements/
+    - .docs/wiki/06_tests/
+    - .docs/wiki/07_technical/
+
+subagents:
+  roster_file: SUBAGENTS.md
+
+authority:
+  schema: ae-authority/v1
+  version: 1
+  model:
+    - Kernel
+    - Team
+    - Repository
+    - Person
+    - Session
+  kernel:
+    id: ae-kernel
+  team:
+    id: local-team
+  repository:
+    id: fgpaz/board-vercel
+  person:
+    id: local-person
+  session:
+    id: local-session
+  allowlist:
+    version: v1
+    paths:
+      - AGENTS.md
+      - CLAUDE.md
+      - .docs/ae/repo-policy.yaml

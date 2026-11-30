@@ -572,6 +572,22 @@ function guarded(url: string, doFetch: typeof fetch, suppliedToken?: Resolvable<
   async function attempt(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
     init = { ...init, headers }
+    const accessClientId = process.env.BOARD_ACCESS_CLIENT_ID
+    const accessClientSecret = process.env.BOARD_ACCESS_CLIENT_SECRET
+    if (!!accessClientId !== !!accessClientSecret || (accessClientId !== undefined && (!accessClientId.trim() || !accessClientSecret?.trim())))
+      throw new BoardError('invalid_access_service_token', 'Cloudflare Access requires both BOARD_ACCESS_CLIENT_ID and BOARD_ACCESS_CLIENT_SECRET.', 0)
+    if (accessClientId && accessClientSecret) {
+      headers.set('cf-access-client-id', accessClientId)
+      headers.set('cf-access-client-secret', accessClientSecret)
+      try {
+        return await through(doFetch, input, init, null)
+      } catch (error) {
+        if (!(error instanceof Wall)) throw error
+        throw new BoardError('protected', `Cloudflare Access refused the request to ${url}.`, error.status, {
+          hint: 'Check the Cloudflare Access service-token policy and the configured service token.',
+        })
+      }
+    }
     // An explicit bypass secret still wins: it's what `vercel env pull` setups used before
     // Trusted Sources. On Vercel it's a system variable, the deployment's own project's secret,
     // so it never leaves its own hosts: another project's board gets OIDC, not a key to this one.
@@ -673,6 +689,9 @@ async function through(doFetch: typeof fetch, input: RequestInfo | URL, init: Re
           headers.delete('authorization')
           headers.delete('x-vercel-trusted-oidc-idp-token')
           headers.delete('x-vercel-protection-bypass')
+          headers.delete('cf-access-client-id')
+          headers.delete('cf-access-client-secret')
+          headers.delete('cf-access-jwt-assertion')
         }
         target = next.href
         continue
