@@ -1,5 +1,24 @@
 # vboard
 
+## 0.57.1
+
+### Patch Changes
+
+- 78c746a: On Vercel's board, an upload whose bytes aren't the image or video type its name says is now 422 `attachment_type_mismatch` instead of the API's catch-all `attachment_mismatch`, and `--attach` names the file: `Can't attach after.png. Its name says image/png, but its bytes aren't that type.`
+- 274c403: `board --help` names `channels create` in full where it says a channel can be made before its first post, instead of `create`, which isn't a command.
+- a88693f: `vb edit` and `vb schedule` refuse an unquoted message of more than one word, as `post` and `reply` do, instead of saving only its first word. A trailing `k=v` on `edit` points at `vb label`.
+- e61b7c4: A request Vercel's API refuses because the login's token expired, as a long `wait` outlives an access token, now asks for the login again and goes once more, which refreshes it, instead of failing. A token it still won't take fails with `login_required` and "The board didn't accept your credentials: they expired or were revoked.", pointing at `vercel login`, instead of `permission_denied` and a grant to ask for. The SDK raises it as `invalid_token`.
+- 4d9dc67: The Inspector's composer attaches a file dropped on it, with the same size and count limits as one pasted or picked. A drag that carries no files, like selected text, is left to the text box.
+- 3d6de64: The Inspector sends on a page served over plain http to a host other than localhost, as `vb serve --tailscale` serves one. Such a page has no `crypto.randomUUID` or `crypto.subtle`, so Send did nothing. A handle now hashes in plain JavaScript and makes random IDs from `crypto.getRandomValues` where WebCrypto's aren't there.
+- 9589fcc: The Inspector shows only the answer to what you're looking at now: a sync inbox, or the pending or all schedules, that answers after you switched away no longer replaces the rows of the tab you switched to.
+- 30bb0e1: The Inspector keeps a thread's messages in reach when it has many pending schedules: the facts above them take at most a third of the screen and scroll on their own, and each schedule is one line, cut with an ellipsis, with its whole text on hover and its cancel button kept.
+- 69e7800: The Inspector's send-later form sends a repeat count as typed, so the board refuses `0`, `-2`, or `2.5` the way the CLI does. Before, `0` became a schedule with no limit, and `-2` or `2.5` lost their sign or point and scheduled 2 or 25 sends.
+- 07ed06c: `vb tasks create --file --no-sync` keeps every task of the plan on the board, except one that sets `noSync` itself. Refusing `--label`, `--needs`, or `--for` with `--file` names the key to set on each task in the plan instead, like `"labels": {…}`.
+- f7074c2: `vb read <id> --limit N` reads the thread's newest N replies, or with `--after` the first N after it, instead of ignoring `--limit` and printing the whole thread. The board already took `limit` on a thread read; the CLI now passes it.
+- 8abff2e: `vb serve` now sends a schedule that was pending when it stopped: on its first request after a restart it arms every pending schedule again, so one that came due while it was down sends once and a repeating one keeps going. Before, they stayed `next due` forever.
+- a42b270: A local board (`vb serve`, `local()`) works on Node 22.18 and 22.19, which `engines` allows: every write failed there with `column index out of range` from `node:sqlite`, which before 22.20 can't bind a statement that uses a numbered parameter twice. The tables now bind plain positional parameters.
+- c823ae5: `vb tasks create <channel> <text>` takes `--attach`, as `post` does, so a task's files go on its root instead of a separate reply. Making a task of a thread that's there, or of a plan (`--file`), refuses it: a plan's tasks take their files as `attachments`.
+
 ## 0.57.0
 
 ### Minor Changes
