@@ -7,6 +7,9 @@ const claimFacts = (payload) => Object.fromEntries(
     && (typeof value !== 'number' || Number.isFinite(value))),
 )
 
+/** The sub a service token is granted by: its proven client_id, never its visible name. */
+export const serviceSub = (clientId) => `access-service-token:${clientId}`
+
 const validName = (value) => typeof value === 'string' && value.length > 0 && value.length <= 180
 
 /** Parse BOARD_ACCESS_NODES: `tesla=<client_id>,yoga=<client_id>`. A node is known only by its service token's client_id. */
@@ -76,7 +79,9 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
         kind: 'workflow',
         handle: node,
         expiresAt,
-        facts: { issuer: 'oidc', iss: issuer, claims: claimFacts(payload) },
+        // Access service tokens carry an empty sub, and upstream grants name an oidc principal by sub,
+        // so the proven client_id becomes it. A person's sub is a UUID and never takes this form.
+        facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), sub: serviceSub(commonName) } },
       })
     }
 

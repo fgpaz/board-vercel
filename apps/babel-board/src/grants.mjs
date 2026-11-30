@@ -1,3 +1,5 @@
+import { serviceSub } from './access.mjs'
+
 /** Seed missing principals as ordinary upstream grants; leave operator-managed grants untouched. */
 export async function ensureAccessGrants(board, issuer, nodes = new Map()) {
   const existing = await board.grants()
@@ -11,12 +13,12 @@ export async function ensureAccessGrants(board, issuer, nodes = new Map()) {
   // Grants name each node by its proven common_name (the service token's client_id).
   for (const clientId of nodes.keys()) {
     const present = hasPrincipal('oidc', (principal) => {
-      const commonName = principal.claims.common_name
+      const sub = principal.claims.sub
       return principal.issuer === issuer
-        && (commonName === clientId || (Array.isArray(commonName) && commonName.includes(clientId)))
+        && (sub === serviceSub(clientId) || (Array.isArray(sub) && sub.includes(serviceSub(clientId))))
     })
     if (!present) initial.push({
-      principals: [{ kind: 'oidc', issuer, claims: { common_name: clientId } }],
+      principals: [{ kind: 'oidc', issuer, claims: { sub: serviceSub(clientId) } }],
       can: { 'babel/': ['read', 'post', 'label'] },
     })
   }

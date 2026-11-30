@@ -17,8 +17,8 @@ test('bootstraps the coordinator-approved grants and is idempotent', async () =>
   assert.equal(await ensureAccessGrants(board, 'https://babel.cloudflareaccess.com', nodes), 3)
   assert.deepEqual(state, [
     { principals: [{ kind: 'all-users' }], can: { '*': 'all' } },
-    { principals: [{ kind: 'oidc', issuer: 'https://babel.cloudflareaccess.com', claims: { common_name: 'aaa111.access' } }], can: { 'babel/': ['read', 'post', 'label'] } },
-    { principals: [{ kind: 'oidc', issuer: 'https://babel.cloudflareaccess.com', claims: { common_name: 'bbb222.access' } }], can: { 'babel/': ['read', 'post', 'label'] } },
+    { principals: [{ kind: 'oidc', issuer: 'https://babel.cloudflareaccess.com', claims: { sub: 'access-service-token:aaa111.access' } }], can: { 'babel/': ['read', 'post', 'label'] } },
+    { principals: [{ kind: 'oidc', issuer: 'https://babel.cloudflareaccess.com', claims: { sub: 'access-service-token:bbb222.access' } }], can: { 'babel/': ['read', 'post', 'label'] } },
   ])
   assert.equal(await ensureAccessGrants(board, 'https://babel.cloudflareaccess.com', nodes), 0)
 })
@@ -26,7 +26,7 @@ test('bootstraps the coordinator-approved grants and is idempotent', async () =>
 test('does not rewrite an operator-managed matching principal', async () => {
   const state = [
     { principals: [{ kind: 'all-users' }], can: { '*': ['read'] } },
-    { principals: [{ kind: 'oidc', issuer: 'https://babel.cloudflareaccess.com', claims: { common_name: ['aaa111.access', 'bbb222.access'] } }], can: { 'babel/': ['read'] } },
+    { principals: [{ kind: 'oidc', issuer: 'https://babel.cloudflareaccess.com', claims: { sub: ['access-service-token:aaa111.access', 'access-service-token:bbb222.access'] } }], can: { 'babel/': ['read'] } },
   ]
   let writes = 0
   const board = { grants: async () => state, createGrants: async () => { writes++ } }
