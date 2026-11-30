@@ -12,6 +12,15 @@ importers:
         specifier: ^3.0.3
         version: 3.0.3
 
+  apps/babel-board:
+    dependencies:
+      '@vercel/board':
+        specifier: workspace:*
+        version: link:../../packages/board
+      jose:
+        specifier: ^6.2.12
+        version: 6.2.12
+
   apps/preview-publisher:
     dependencies:
       '@vercel/board':
@@ -23,9 +32,6 @@ importers:
       '@vercel/oidc':
         specifier: ^3.8.9
         version: 3.8.9
-      '@vercel/queue':
-        specifier: '*'
-        version: 0.7.0
       jose:
         specifier: ^6.2.12
         version: 6.2.12
@@ -75,6 +81,9 @@ importers:
       '@vercel/connect':
         specifier: ^2.3.4
         version: 2.3.4(@chat-adapter/slack@4.41.1(ai@7.0.130(zod@4.6.5))(debug@4.4.3)(zod@4.6.5))(@modelcontextprotocol/sdk@1.31.0(zod@4.6.5))(ai@7.0.130(zod@4.6.5))(eve@0.84.1)
+      '@vercel/queue':
+        specifier: '*'
+        version: 0.7.0
       ai:
         specifier: ^7.0.130
         version: 7.0.130(zod@4.6.5)

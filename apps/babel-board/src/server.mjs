@@ -1,0 +1,167 @@
+import { createServer } from 'node:http'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { DatabaseSync, backup } from 'node:sqlite'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { board } from '@vercel/board/local-server'
+import { local } from '@vercel/board/backend-local'
+import { inspector } from '@vercel/board/inspect'
+import { cloudflareAccess, parseAccessNodes } from './access.mjs'
+import { ensureAccessGrants } from './grants.mjs'
+
+const port = Number(process.env.PORT ?? 3000)
+const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
+const publicUrl = process.env.BOARD_URL
+const teamDomain = process.env.CLOUDFLARE_ACCESS_TEAM_DOMAIN
+const audience = process.env.CLOUDFLARE_ACCESS_AUD
+const nodes = parseAccessNodes(process.env.BOARD_ACCESS_NODES)
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError('PORT must be a valid TCP port')
+if (!publicUrl || !teamDomain || !audience) throw new TypeError('BOARD_URL, CLOUDFLARE_ACCESS_TEAM_DOMAIN, and CLOUDFLARE_ACCESS_AUD are required')
+const boardUrl = new URL(publicUrl)
+if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || boardUrl.pathname !== '/' || boardUrl.search || boardUrl.hash)
+  throw new TypeError('BOARD_URL must be the public https origin of the Board')
+
+const backend = local({ dir: dataDir })
+const access = cloudflareAccess({ teamDomain, audience, nodes })
+const app = board({ backend, authenticate: access, url: boardUrl.origin })
+
+// These are ordinary upstream grants; the board does not implement a second authorization engine.
+const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
+await ensureAccessGrants(app, issuer, nodes)
+
+// The upstream inspector keeps its own-board proxy; this wrapper sends that proxy through the
+// same Access verifier as every other API request, without modifying upstream inspector code.
+const inspectorContext = new AsyncLocalStorage()
+const inspectorBoard = new Proxy(app, {
+  get(target, key) {
+    if (key === 'request') return async (path, init = {}) => {
+      const incoming = inspectorContext.getStore()
+      if (!incoming) throw new Error('inspector request context missing')
+      const { as, ...requestInit } = init
+      const headers = new Headers(requestInit.headers)
+      const assertion = incoming.headers.get('cf-access-jwt-assertion')
+      if (assertion) headers.set('cf-access-jwt-assertion', assertion)
+      const profile = incoming.headers.get('x-board-profile')
+      if (as !== null && as !== undefined && profile) headers.set('x-board-profile', profile)
+      return app.fetch(new Request(new URL(path, boardUrl.origin), { ...requestInit, headers }))
+    }
+    const value = Reflect.get(target, key, target)
+    return typeof value === 'function' ? value.bind(target) : value
+  },
+})
+const inspect = inspector({ board: inspectorBoard, basePath: '/inspect' })
+
+const dbFile = join(dataDir, 'local.db')
+const backupDir = join(dataDir, 'backups')
+let initialBackupAttempted = false
+
+async function backupForToday() {
+  try {
+    await stat(dbFile)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    throw error
+  }
+
+  await mkdir(backupDir, { recursive: true, mode: 0o700 })
+  const day = new Date().toISOString().slice(0, 10)
+  const destination = join(backupDir, `board-${day}.sqlite`)
+  try {
+    await stat(destination)
+    return true
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+
+  const temporary = `${destination}.${process.pid}.tmp`
+  const source = new DatabaseSync(dbFile, { readOnly: true })
+  try {
+    await backup(source, temporary)
+    await rename(temporary, destination)
+    return true
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  } finally {
+    source.close()
+  }
+}
+
+function scheduleDailyBackup() {
+  const now = new Date()
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
+  const timer = setTimeout(async () => {
+    try {
+      await backupForToday()
+    } catch {
+      process.stderr.write('[board] daily backup failed\n')
+    }
+    scheduleDailyBackup()
+  }, next.getTime() - now.getTime())
+  timer.unref()
+}
+scheduleDailyBackup()
+
+const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgoing) => {
+  if (incoming.method === 'GET' && incoming.url === '/healthz') {
+    outgoing.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    outgoing.end('ok\n')
+    return
+  }
+
+  const controller = new AbortController()
+  outgoing.once('close', () => controller.abort(new Error('client disconnected')))
+  try {
+    const headers = new Headers()
+    for (const [name, value] of Object.entries(incoming.headers)) {
+      if (Array.isArray(value)) for (const item of value) headers.append(name, item)
+      else if (value !== undefined) headers.set(name, value)
+    }
+    const method = incoming.method ?? 'GET'
+    const init = { method, headers, signal: controller.signal }
+    if (method !== 'GET' && method !== 'HEAD') {
+      init.body = Readable.toWeb(incoming)
+      init.duplex = 'half'
+    }
+    const parsedTarget = new URL(incoming.url ?? '/', 'http://board.internal')
+    const target = new URL(`${parsedTarget.pathname}${parsedTarget.search}`, boardUrl.origin)
+    const request = new Request(target, init)
+    const response = target.pathname === '/inspect' || target.pathname.startsWith('/inspect/')
+      ? await inspectorContext.run(request, () => inspect(request))
+      : await app.fetch(request)
+    outgoing.writeHead(response.status, Object.fromEntries(response.headers))
+    if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
+    else outgoing.end()
+
+    if (!initialBackupAttempted) {
+      initialBackupAttempted = true
+      void backupForToday().then((saved) => {
+        initialBackupAttempted = saved
+      }, () => {
+        initialBackupAttempted = false
+        process.stderr.write('[board] initial backup failed\n')
+      })
+    }
+  } catch {
+    if (!outgoing.headersSent) {
+      outgoing.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.end('{"error":"internal_error"}\n')
+    } else outgoing.destroy()
+  }
+})
+
+server.listen(port, '0.0.0.0')
+
+let closing = false
+async function close() {
+  if (closing) return
+  closing = true
+  server.close(async () => {
+    await backend.close().catch(() => {})
+    process.exit(0)
+  })
+}
+process.once('SIGINT', close)
+process.once('SIGTERM', close)

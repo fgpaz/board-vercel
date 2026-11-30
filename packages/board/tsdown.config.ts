@@ -31,6 +31,7 @@ export default defineConfig([
       // serves them, and a default one with nothing that needs Node, for browsers.
       index: 'src/server/index.default.ts',
       'index.node': 'src/server/index.ts',
+      'local-server': 'src/server/index.local.ts',
       access: 'src/access/index.ts',
       // `@vercel/board/schemas`: how a board checks a schema, a value, and a message's blocks, with no imports.
       schemas: 'src/schemas/index.ts',
