@@ -1,6 +1,11 @@
 import { serviceSub } from './access.mjs'
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+// Board stores a user principal with `email: null`; a seed names it without.
+const bare = (principal) => Object.fromEntries(Object.entries(principal).filter(([, value]) => value !== null))
+/** A seed's grant: it names that principal alone, only on the seed's patterns (`*`, `c/`), never a shared channel's. */
+const seeded = (grant, seed) => grant.principals?.length === 1 && same(bare(grant.principals[0]), seed.principal)
+  && Object.keys(grant.can ?? {}).every((pattern) => Object.hasOwn(seed.can, pattern))
 
 /** Reconcile the tenant's seed grants from configuration on every startup. */
 export async function ensureAccessGrants(board, issuer, people, installations) {
@@ -8,13 +13,21 @@ export async function ensureAccessGrants(board, issuer, people, installations) {
   let writes = 0
   const desired = [
     { principal: { kind: 'all-users' }, can: { '*': 'all', 'c/': [] } },
-    ...[...people.values()].filter((person) => person.admin).map((person) => ({
-      principal: { kind: 'user', userId: person.name }, can: { '*': 'all', 'c/': 'all' },
-    })),
+    // Installations are workflows, outside all-users: the same base access, by their sub prefix.
+    { principal: { kind: 'oidc', issuer, claims: { sub: 'installation:*' } }, can: { '*': 'all', 'c/': [] } },
+    ...[...people.values()].filter((person) => person.admin).flatMap((person) => [
+      { principal: { kind: 'user', userId: person.name }, can: { '*': 'all', 'c/': 'all' } },
+      { principal: { kind: 'oidc', issuer, claims: { sub: `installation:${person.name}:*` } }, can: { '*': 'all', 'c/': 'all' } },
+    ]),
   ]
 
   for (const seed of desired) {
-    const grant = existing.find((item) => item.principals?.some((principal) => same(principal, seed.principal)))
+    const [grant, ...repeated] = existing.filter((item) => seeded(item, seed))
+    // Earlier startups added a seed again when they missed the stored form: keep one.
+    for (const extra of repeated) {
+      await board.revokeGrant(extra.id)
+      writes++
+    }
     if (!grant) {
       await board.createGrants([{ principals: [seed.principal], can: seed.can }])
       writes++
