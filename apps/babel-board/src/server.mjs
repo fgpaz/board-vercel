@@ -115,6 +115,18 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
     const headers = new Headers()
     for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
     const result = await access.diagnose(headers).catch((error) => ({ error: String(error?.code ?? error?.name ?? 'error') }))
+    // The same request as the board sees it: /me as yourself and as a profile. Status and error only.
+    const forwarded = new Headers()
+    for (const [name, value] of Object.entries(incoming.headers)) if (typeof value === 'string') forwarded.set(name, value)
+    const probe = async (profile) => {
+      const h = new Headers(forwarded)
+      if (profile) h.set('x-board-profile', profile)
+      const response = await app.fetch(new Request(new URL('/me', boardUrl.origin), { headers: h }))
+      const body = await response.json().catch(() => null)
+      return { status: response.status, error: body?.error ?? null, kind: body?.kind ?? null }
+    }
+    result.me = await probe(null).catch((error) => ({ thrown: String(error?.message ?? error) }))
+    result.meAsProfile = await probe('probe').catch((error) => ({ thrown: String(error?.message ?? error) }))
     outgoing.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     outgoing.end(JSON.stringify(result))
     return
