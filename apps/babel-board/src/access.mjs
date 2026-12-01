@@ -10,6 +10,17 @@ const claimFacts = (payload) => Object.fromEntries(
 /** The sub a service token is granted by: its proven client_id, never its visible name. */
 export const serviceSub = (clientId) => `access-service-token:${clientId}`
 
+/** The Access JWT: the header Access adds at the edge, else the CF_Authorization cookie a browser carries. */
+export function accessAssertion(headers) {
+  const header = headers.get('cf-access-jwt-assertion')
+  if (header) return { assertion: header, from: 'header' }
+  for (const part of (headers.get('cookie') ?? '').split(';')) {
+    const [name, ...rest] = part.trim().split('=')
+    if (name === 'CF_Authorization' && rest.length) return { assertion: rest.join('='), from: 'cookie' }
+  }
+  return { assertion: null, from: null }
+}
+
 const validName = (value) => typeof value === 'string' && value.length > 0 && value.length <= 180
 
 /** Parse BOARD_ACCESS_NODES: `tesla=<client_id>,yoga=<client_id>`. A node is known only by its service token's client_id. */
@@ -40,9 +51,19 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
   // jose remote JWKS caches keys in-process and refreshes when it encounters an unknown key id.
   const jwks = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`))
 
-  return async ({ headers }) => {
-    const assertion = headers.get('cf-access-jwt-assertion')
-    if (!assertion) return null
+  const authenticate = async ({ headers }) => (await check(headers)).identity
+
+  /** Why a request is or isn't someone: claim names and failed checks only, never claim values or tokens. */
+  authenticate.diagnose = async (headers) => {
+    const { identity, reason, from, claims } = await check(headers)
+    return { from, verified: identity !== null, kind: identity?.kind ?? null, reason, claims }
+  }
+  return authenticate
+
+  async function check(headers) {
+    const { assertion, from } = accessAssertion(headers)
+    const fail = (reason, payload) => ({ identity: null, reason, from, claims: payload ? Object.keys(payload).sort() : null })
+    if (!assertion) return fail('no_assertion')
 
     let payload
     try {
@@ -59,22 +80,22 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
         errors.JWTInvalid,
         errors.JWKSNoMatchingKey,
       ].some((ErrorType) => error instanceof ErrorType)
-      if (invalidAssertion) return null
+      if (invalidAssertion) return fail(`invalid:${error.code ?? error.name}`)
       throw error
     }
 
     // One app, one audience: a token minted for several apps is not this board's.
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
-    if (aud.length !== 1 || aud[0] !== audience) return null
-    if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return null
+    if (aud.length !== 1 || aud[0] !== audience) return fail(`aud:${aud.length}`, payload)
+    if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return fail('expired', payload)
     const expiresAt = new Date(payload.exp * 1000)
 
     if (payload.common_name !== undefined) {
       const commonName = payload.common_name
       // The proven common_name is the service token's client_id; the visible name is never trusted.
-      if (typeof commonName !== 'string' || !nodes.has(commonName)) return null
+      if (typeof commonName !== 'string' || !nodes.has(commonName)) return fail('unknown_node', payload)
       const node = nodes.get(commonName)
-      return markVerified({
+      return { reason: null, from, claims: null, identity: markVerified({
         id: `oidc:${issuerName}:${encodeURIComponent(commonName)}`,
         kind: 'workflow',
         handle: node,
@@ -82,18 +103,18 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
         // Access service tokens carry an empty sub, and upstream grants name an oidc principal by sub,
         // so the proven client_id becomes it. A person's sub is a UUID and never takes this form.
         facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), sub: serviceSub(commonName) } },
-      })
+      }) }
     }
 
     if (!validName(payload.sub) || typeof payload.email !== 'string'
-      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) return null
+      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) return fail('person_claims', payload)
     const subject = encodeURIComponent(payload.sub)
-    if (subject.length > 180) return null
-    return markVerified({
+    if (subject.length > 180) return fail('sub_too_long', payload)
+    return { reason: null, from, claims: null, identity: markVerified({
       id: `oidc:${issuerName}:${subject}`,
       kind: 'person',
       handle: payload.email.slice(0, 64),
       expiresAt,
-    })
+    }) }
   }
 }

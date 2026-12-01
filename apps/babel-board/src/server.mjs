@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { board } from '@vercel/board/local-server'
 import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
-import { cloudflareAccess, parseAccessNodes } from './access.mjs'
+import { accessAssertion, cloudflareAccess, parseAccessNodes } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
@@ -41,7 +41,7 @@ const inspectorBoard = new Proxy(app, {
       if (!incoming) throw new Error('inspector request context missing')
       const { as, ...requestInit } = init
       const headers = new Headers(requestInit.headers)
-      const assertion = incoming.headers.get('cf-access-jwt-assertion')
+      const { assertion } = accessAssertion(incoming.headers)
       if (assertion) headers.set('cf-access-jwt-assertion', assertion)
       const profile = incoming.headers.get('x-board-profile')
       if (as !== null && as !== undefined && profile) headers.set('x-board-profile', profile)
@@ -108,6 +108,15 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
   if (incoming.method === 'GET' && incoming.url === '/healthz') {
     outgoing.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
     outgoing.end('ok\n')
+    return
+  }
+  // Why Access does or doesn't make this request someone: names and checks only, no values.
+  if (incoming.method === 'GET' && incoming.url === '/access-check') {
+    const headers = new Headers()
+    for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+    const result = await access.diagnose(headers).catch((error) => ({ error: String(error?.code ?? error?.name ?? 'error') }))
+    outgoing.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    outgoing.end(JSON.stringify(result))
     return
   }
   // A person opening the board's address in a browser lands on the inspector; clients keep discovery at /.
