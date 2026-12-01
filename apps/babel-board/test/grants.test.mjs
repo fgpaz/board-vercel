@@ -37,10 +37,12 @@ test('reconciles all-users and admin grants idempotently and removes old node gr
     { principals: [{ kind: 'oidc', issuer, claims: { sub: 'access-service-token:aaa111.access' } }], can: { 'babel/': ['read', 'post', 'label'] } },
   ])
 
-  assert.equal(await ensureAccessGrants(board, issuer, people, installations), 3)
+  assert.equal(await ensureAccessGrants(board, issuer, people, installations), 5)
   assert.deepEqual(board.state, [
     { id: 'g1', principals: [{ kind: 'all-users' }], can: { '*': 'all', 'c/': [] } },
-    { id: 'new3', principals: [{ kind: 'user', userId: 'gabriel' }], can: { '*': 'all', 'c/': 'all' } },
+    { id: 'new3', principals: [{ kind: 'oidc', issuer, claims: { sub: 'installation:*' } }], can: { '*': 'all', 'c/': [] } },
+    { id: 'new4', principals: [{ kind: 'user', userId: 'gabriel' }], can: { '*': 'all', 'c/': 'all' } },
+    { id: 'new5', principals: [{ kind: 'oidc', issuer, claims: { sub: 'installation:gabriel:*' } }], can: { '*': 'all', 'c/': 'all' } },
   ])
   assert.equal(await ensureAccessGrants(board, issuer, people, installations), 0)
 })

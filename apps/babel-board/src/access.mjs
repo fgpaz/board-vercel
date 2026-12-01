@@ -9,6 +9,9 @@ const claimFacts = (payload) => Object.fromEntries(
 const validEmail = (value) => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 const userIdForEmail = (email) => email.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 180)
 
+/** The sub an installation is granted by: `installation:<person>:<machine>`, prefix-granted per person. */
+export const installationSub = (person, machine) => `installation:${person}:${machine}`
+
 /** The sub a service token is granted by: its proven client_id, never its visible name. */
 export const serviceSub = (clientId) => `access-service-token:${clientId}`
 
@@ -109,12 +112,15 @@ export function cloudflareAccess({ teamDomain, audience, people = new Map(), ins
       if (!installation) return fail('unknown_node', payload)
       const person = people.get(installation.person)
       if (!person) return fail('unknown_node_owner', payload)
+      // An installation is a workflow of its person, never the person: its own principal, so the
+      // board's actor for the person's login keeps kind person and its handle.
+      const sub = installationSub(person.name, installation.machine)
       return { reason: null, from, claims: null, identity: markVerified({
-        id: `oidc:${issuerName}:${encodeURIComponent(person.name)}`,
-        kind: 'person',
+        id: `oidc:${issuerName}:${sub}`,
+        kind: 'workflow',
         handle: installation.name,
         expiresAt,
-        facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), email: person.email, sub: person.name } },
+        facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), sub, email: person.email, person: person.name } },
       }) }
     }
 
