@@ -31,3 +31,5 @@ To verify/restore a copy locally, stop the server, copy the selected snapshot to
 ## Dokploy
 
 Use `compose.yaml` with repository root as the build context. The Board service has one replica and the named persistent `board-data` volume. Attach the new subdomain to port 3000 in Dokploy and put Cloudflare Access in front of it. Do not alter the Go Board service or its data.
+
+<!-- deploy: push a main dispara Dokploy (01/12) -->
