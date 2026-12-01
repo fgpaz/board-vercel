@@ -5,8 +5,12 @@ services:
       dockerfile: apps/babel-board/Dockerfile
     restart: unless-stopped
     init: true
-    expose:
-      - "3000"
+    ports:
+      - target: 3000
+        published: "18164"
+        host_ip: 127.0.0.1
+        protocol: tcp
+        mode: host
     environment:
       PORT: "3000"
       BOARD_URL: ${BOARD_URL:?set the public Board URL}
@@ -27,3 +31,5 @@ services:
 
 volumes:
   board-data:
+    name: babel-board-node-data
+    external: true
