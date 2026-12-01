@@ -1,28 +1,39 @@
 import { serviceSub } from './access.mjs'
 
-/** Seed missing principals as ordinary upstream grants; leave operator-managed grants untouched. */
-export async function ensureAccessGrants(board, issuer, nodes = new Map()) {
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+
+/** Reconcile the tenant's seed grants from configuration on every startup. */
+export async function ensureAccessGrants(board, issuer, people, installations) {
   const existing = await board.grants()
-  const hasPrincipal = (kind, matches) => existing.some((grant) =>
-    grant.principals.some((principal) => principal.kind === kind && matches(principal)))
-  const initial = []
+  let writes = 0
+  const desired = [
+    { principal: { kind: 'all-users' }, can: { '*': 'all', 'c/': [] } },
+    ...[...people.values()].filter((person) => person.admin).map((person) => ({
+      principal: { kind: 'user', userId: person.name }, can: { '*': 'all', 'c/': 'all' },
+    })),
+  ]
 
-  if (!hasPrincipal('all-users', () => true))
-    initial.push({ principals: [{ kind: 'all-users' }], can: { '*': 'all' } })
-
-  // Grants name each node by its proven common_name (the service token's client_id).
-  for (const clientId of nodes.keys()) {
-    const present = hasPrincipal('oidc', (principal) => {
-      const sub = principal.claims.sub
-      return principal.issuer === issuer
-        && (sub === serviceSub(clientId) || (Array.isArray(sub) && sub.includes(serviceSub(clientId))))
-    })
-    if (!present) initial.push({
-      principals: [{ kind: 'oidc', issuer, claims: { sub: serviceSub(clientId) } }],
-      can: { 'babel/': ['read', 'post', 'label'] },
-    })
+  for (const seed of desired) {
+    const grant = existing.find((item) => item.principals?.some((principal) => same(principal, seed.principal)))
+    if (!grant) {
+      await board.createGrants([{ principals: [seed.principal], can: seed.can }])
+      writes++
+    } else if (!same(grant.can, seed.can)) {
+      await board.updateGrant(grant.id, { can: seed.can })
+      writes++
+    }
   }
 
-  if (initial.length) await board.createGrants(initial)
-  return initial.length
+  const oldNodeSubs = new Set([...installations.keys()].map(serviceSub))
+  for (const grant of existing) {
+    const legacy = grant.principals?.some((principal) => principal.kind === 'oidc'
+      && principal.issuer === issuer
+      && (typeof principal.claims?.sub === 'string' ? oldNodeSubs.has(principal.claims.sub)
+        : Array.isArray(principal.claims?.sub) && principal.claims.sub.some((sub) => oldNodeSubs.has(sub))))
+    if (legacy) {
+      await board.revokeGrant(grant.id)
+      writes++
+    }
+  }
+  return writes
 }

@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { board } from '@vercel/board/local-server'
 import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
-import { accessAssertion, cloudflareAccess, parseAccessNodes } from './access.mjs'
+import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardPeople } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 
@@ -17,7 +17,8 @@ const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
 const publicUrl = process.env.BOARD_URL
 const teamDomain = process.env.CLOUDFLARE_ACCESS_TEAM_DOMAIN
 const audience = process.env.CLOUDFLARE_ACCESS_AUD
-const nodes = parseAccessNodes(process.env.BOARD_ACCESS_NODES)
+const people = parseBoardPeople(process.env.BOARD_PEOPLE)
+const installations = parseBoardInstallations(process.env.BOARD_INSTALLATIONS, people)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError('PORT must be a valid TCP port')
 if (!publicUrl || !teamDomain || !audience) throw new TypeError('BOARD_URL, CLOUDFLARE_ACCESS_TEAM_DOMAIN, and CLOUDFLARE_ACCESS_AUD are required')
 const boardUrl = new URL(publicUrl)
@@ -25,14 +26,14 @@ if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || 
   throw new TypeError('BOARD_URL must be the public https origin of the Board')
 
 const backend = local({ dir: dataDir })
-const access = cloudflareAccess({ teamDomain, audience, nodes })
+const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const receipts = attachmentReceipts({ dataDir })
 const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: receipts.watch })
 receipts.start(app)
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
-await ensureAccessGrants(app, issuer, nodes)
+await ensureAccessGrants(app, issuer, people, installations)
 
 // The upstream inspector keeps its own-board proxy; this wrapper sends that proxy through the
 // same Access verifier as every other API request, without modifying upstream inspector code.
@@ -114,6 +115,25 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
     return
   }
   // Why Access does or doesn't make this request someone: names and checks only, no values.
+  if (incoming.method === 'GET' && incoming.url === '/people') {
+    const headers = new Headers()
+    for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+    try {
+      const identity = await access({ headers })
+      if (!identity) {
+        outgoing.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        outgoing.end('{"error":"unauthorized"}\n')
+        return
+      }
+      const result = [...people.values()].map(({ name, email, admin }) => ({ name, email, admin }))
+      outgoing.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      outgoing.end(JSON.stringify(result))
+    } catch {
+      outgoing.writeHead(500, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      outgoing.end('{"error":"internal_error"}\n')
+    }
+    return
+  }
   if (incoming.method === 'GET' && incoming.url === '/access-check') {
     const headers = new Headers()
     for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])

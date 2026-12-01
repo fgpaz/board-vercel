@@ -6,6 +6,8 @@ const claimFacts = (payload) => Object.fromEntries(
     && ['string', 'number', 'boolean'].includes(typeof value)
     && (typeof value !== 'number' || Number.isFinite(value))),
 )
+const validEmail = (value) => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+const userIdForEmail = (email) => email.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 180)
 
 /** The sub a service token is granted by: its proven client_id, never its visible name. */
 export const serviceSub = (clientId) => `access-service-token:${clientId}`
@@ -23,21 +25,42 @@ export function accessAssertion(headers) {
 
 const validName = (value) => typeof value === 'string' && value.length > 0 && value.length <= 180
 
-/** Parse BOARD_ACCESS_NODES: `tesla=<client_id>,yoga=<client_id>`. A node is known only by its service token's client_id. */
-export function parseAccessNodes(text) {
-  const nodes = new Map()
+/** Parse BOARD_PEOPLE: `gabriel=email@example.com=admin,jaz=email@example.com`. */
+export function parseBoardPeople(text) {
+  const people = new Map()
+  const emails = new Set()
+  for (const entry of (text ?? '').split(',').map((part) => part.trim()).filter(Boolean)) {
+    const [name, email, role, extra] = entry.split('=').map((part) => part.trim())
+    if (extra !== undefined || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name ?? '') || !validEmail(email)
+      || (role !== undefined && role !== 'admin'))
+      throw new TypeError(`BOARD_PEOPLE entry is not name=email[=admin]: ${name ?? ''}`)
+    if (people.has(name) || emails.has(email.toLowerCase())) throw new TypeError(`BOARD_PEOPLE repeats ${name}`)
+    people.set(name, { name, email, admin: role === 'admin' })
+    emails.add(email.toLowerCase())
+  }
+  return people
+}
+
+/** Parse BOARD_INSTALLATIONS: `gabriel@tesla=<client_id>`. */
+export function parseBoardInstallations(text, people) {
+  const installations = new Map()
+  const names = new Set()
   for (const entry of (text ?? '').split(',').map((part) => part.trim()).filter(Boolean)) {
     const [name, clientId, extra] = entry.split('=').map((part) => part.trim())
-    if (extra !== undefined || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name ?? '') || !/^[A-Za-z0-9._-]{1,128}$/.test(clientId ?? ''))
-      throw new TypeError(`BOARD_ACCESS_NODES entry is not name=client_id: ${name ?? ''}`)
-    if ([...nodes.values()].includes(name) || nodes.has(clientId)) throw new TypeError(`BOARD_ACCESS_NODES repeats ${name}`)
-    nodes.set(clientId, name)
+    const [person, machine, extraName] = (name ?? '').split('@')
+    if (extra !== undefined || extraName !== undefined || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(person ?? '')
+      || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(machine ?? '') || !/^[A-Za-z0-9._-]{1,128}$/.test(clientId ?? '')
+      || !people.has(person))
+      throw new TypeError(`BOARD_INSTALLATIONS entry is not person@machine=client_id for a configured person: ${name ?? ''}`)
+    if (names.has(name) || installations.has(clientId)) throw new TypeError(`BOARD_INSTALLATIONS repeats ${name}`)
+    names.add(name)
+    installations.set(clientId, { name, person, machine, clientId })
   }
-  return nodes
+  return installations
 }
 
 /** Verify Cloudflare Access JWTs; identities and grants come only from signed claims. */
-export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
+export function cloudflareAccess({ teamDomain, audience, people = new Map(), installations = new Map() }) {
   if (typeof teamDomain !== 'string' || typeof audience !== 'string' || !audience.trim() || audience !== audience.trim())
     throw new TypeError('Cloudflare Access team domain and app audience are required')
 
@@ -48,12 +71,9 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
 
   const issuer = team.origin
   const issuerName = team.host.toLowerCase()
-  // jose remote JWKS caches keys in-process and refreshes when it encounters an unknown key id.
   const jwks = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`))
 
   const authenticate = async ({ headers }) => (await check(headers)).identity
-
-  /** Why a request is or isn't someone: claim names and failed checks only, never claim values or tokens. */
   authenticate.diagnose = async (headers) => {
     const { identity, reason, from, claims } = await check(headers)
     return { from, verified: identity !== null, kind: identity?.kind ?? null, reason, claims }
@@ -69,23 +89,15 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
     try {
       ({ payload } = await jwtVerify(assertion, jwks, { issuer, audience, algorithms: ['RS256'] }))
     } catch (error) {
-      // Invalid assertions are unauthenticated. JWKS fetch/timeout/configuration failures remain operational errors.
       const invalidAssertion = error instanceof errors.JOSEError && [
-        errors.JOSEAlgNotAllowed,
-        errors.JOSENotSupported,
-        errors.JWSInvalid,
-        errors.JWSSignatureVerificationFailed,
-        errors.JWTClaimValidationFailed,
-        errors.JWTExpired,
-        errors.JWTInvalid,
-        errors.JWKSNoMatchingKey,
+        errors.JOSEAlgNotAllowed, errors.JOSENotSupported, errors.JWSInvalid,
+        errors.JWSSignatureVerificationFailed, errors.JWTClaimValidationFailed, errors.JWTExpired,
+        errors.JWTInvalid, errors.JWKSNoMatchingKey,
       ].some((ErrorType) => error instanceof ErrorType)
       if (invalidAssertion) return fail(`invalid:${error.code ?? error.name}`)
       throw error
     }
 
-    // Access gives a person one token for every app their session reaches, so it names this board's
-    // audience among others; jwtVerify already required it to be there. A node's token names only it.
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
     if (!aud.includes(audience)) return fail(`aud:${aud.length}`, payload)
     if (payload.common_name !== undefined && aud.length !== 1) return fail(`aud:${aud.length}`, payload)
@@ -93,30 +105,29 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
     const expiresAt = new Date(payload.exp * 1000)
 
     if (payload.common_name !== undefined) {
-      const commonName = payload.common_name
-      // The proven common_name is the service token's client_id; the visible name is never trusted.
-      if (typeof commonName !== 'string' || !nodes.has(commonName)) return fail('unknown_node', payload)
-      const node = nodes.get(commonName)
+      const installation = installations.get(payload.common_name)
+      if (!installation) return fail('unknown_node', payload)
+      const person = people.get(installation.person)
+      if (!person) return fail('unknown_node_owner', payload)
       return { reason: null, from, claims: null, identity: markVerified({
-        id: `oidc:${issuerName}:${encodeURIComponent(commonName)}`,
-        kind: 'workflow',
-        handle: node,
+        id: `oidc:${issuerName}:${encodeURIComponent(person.name)}`,
+        kind: 'person',
+        handle: installation.name,
         expiresAt,
-        // Access service tokens carry an empty sub, and upstream grants name an oidc principal by sub,
-        // so the proven client_id becomes it. A person's sub is a UUID and never takes this form.
-        facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), sub: serviceSub(commonName) } },
+        facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), email: person.email, sub: person.name } },
       }) }
     }
 
-    if (!validName(payload.sub) || typeof payload.email !== 'string'
-      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) return fail('person_claims', payload)
-    const subject = encodeURIComponent(payload.sub)
-    if (subject.length > 180) return fail('sub_too_long', payload)
+    if (!validName(payload.sub) || !validEmail(payload.email)) return fail('person_claims', payload)
+    const configured = [...people.values()].find((person) => person.email.toLowerCase() === payload.email.toLowerCase())
+    const userId = configured?.name ?? userIdForEmail(payload.email)
+    if (!userId || userId.length > 180) return fail('person_id_invalid', payload)
     return { reason: null, from, claims: null, identity: markVerified({
-      id: `oidc:${issuerName}:${subject}`,
+      id: `oidc:${issuerName}:${encodeURIComponent(userId)}`,
       kind: 'person',
-      handle: payload.email.slice(0, 64),
+      handle: configured?.name ?? payload.email.slice(0, 64),
       expiresAt,
+      facts: { issuer: 'oidc', iss: issuer, claims: { ...claimFacts(payload), email: payload.email, sub: payload.sub } },
     }) }
   }
 }
