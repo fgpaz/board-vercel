@@ -84,9 +84,11 @@ export function cloudflareAccess({ teamDomain, audience, nodes = new Map() }) {
       throw error
     }
 
-    // One app, one audience: a token minted for several apps is not this board's.
+    // Access gives a person one token for every app their session reaches, so it names this board's
+    // audience among others; jwtVerify already required it to be there. A node's token names only it.
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
-    if (aud.length !== 1 || aud[0] !== audience) return fail(`aud:${aud.length}`, payload)
+    if (!aud.includes(audience)) return fail(`aud:${aud.length}`, payload)
+    if (payload.common_name !== undefined && aud.length !== 1) return fail(`aud:${aud.length}`, payload)
     if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return fail('expired', payload)
     const expiresAt = new Date(payload.exp * 1000)
 
