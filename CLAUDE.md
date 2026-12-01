@@ -115,12 +115,6 @@ Keep `AGENTS.md`, `CLAUDE.md`, and project-local skills in English. All other pr
 
 **Style**: avoid emojis in policy/governance outputs. User-facing copy must preserve correct Spanish orthography.
 
-**Mandatory wrappers** (never bypass when the wrapper expresses the action):
-  - name: teslita
-    script: teslita
-    precondition: Use approved secret references only; never request or print secret values.
-    authority: repository policy
-
 **private network precondition**: before remote or deployment operations, confirm private access to the target environment.
 
 **Browser priority**: use mi-browser through mi-mcp as the primary browser. If a page requires login, first check other registered nodes for an existing session before asking the user. Use agent-browser or chrome-devtools-axi only as fallbacks, and try both before Claude in Chrome. Keep ClaudeInChromeDefaultEnabled disabled when the user's assistant policy has disabled it; never re-enable it as a fallback.
@@ -142,13 +136,6 @@ Self-hosted fork of Board with Cloudflare Access identity and local persistence 
 ### UX Orthography Rules
 
   - Preserve Spanish accents and punctuation in user-facing documentation.
-
-### Mandatory Wrappers
-
-  - name: teslita
-    script: teslita
-    precondition: Use approved secret references only; never request or print secret values.
-    authority: repository policy
 
 ### QA Canon Paths
 
