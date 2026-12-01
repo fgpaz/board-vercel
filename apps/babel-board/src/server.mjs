@@ -10,6 +10,7 @@ import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
 import { accessAssertion, cloudflareAccess, parseAccessNodes } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'
+import { attachmentReceipts } from './attachments.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -25,7 +26,9 @@ if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || 
 
 const backend = local({ dir: dataDir })
 const access = cloudflareAccess({ teamDomain, audience, nodes })
-const app = board({ backend, authenticate: access, url: boardUrl.origin })
+const receipts = attachmentReceipts({ dataDir })
+const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: receipts.watch })
+receipts.start(app)
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
@@ -161,6 +164,7 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
     outgoing.writeHead(response.status, Object.fromEntries(response.headers))
     if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
     else outgoing.end()
+    void receipts.served(request, response.status, app).catch(() => process.stderr.write('[board] attachment receipt failed\n'))
 
     if (!initialBackupAttempted) {
       initialBackupAttempted = true
