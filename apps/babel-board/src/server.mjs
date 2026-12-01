@@ -110,6 +110,12 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
     outgoing.end('ok\n')
     return
   }
+  // A person opening the board's address in a browser lands on the inspector; clients keep discovery at /.
+  if (incoming.method === 'GET' && incoming.url === '/' && (incoming.headers.accept ?? '').includes('text/html')) {
+    outgoing.writeHead(302, { location: '/inspect', 'cache-control': 'no-store' })
+    outgoing.end()
+    return
+  }
 
   const controller = new AbortController()
   outgoing.once('close', () => controller.abort(new Error('client disconnected')))
