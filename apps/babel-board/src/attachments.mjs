@@ -7,14 +7,17 @@ import { DatabaseSync } from 'node:sqlite'
 // (`GET /attachments/:id`, what an agent does), or reacts `check` to its message (✅ and ✔️ both are
 // `check` on the board; ✓ isn't a board emoji). A file nobody received in BOARD_ATTACHMENT_MAX_AGE_DAYS
 // (7 by default) goes too, and a `kind=request` reply asks its author to send it again.
-// The board keeps no "delete this file" operation, so this removes the bytes from local()'s store;
-// the message still lists the file, and fetching it answers 404 `attachment_not_found`.
+// The board keeps no "delete this file" operation, so this removes the bytes from local()'s store and
+// labels the message `received=<name>` (or `expired=<name>`; several names separated by commas). The
+// message still lists the file; fetching it answers 410 with `recibido: <name>` or `vencido: <name>`.
 
 const SHARED = 'c/'
 const CHECKS = new Set(['check', 'white_check_mark', 'heavy_check_mark'])
 const SWEEP_EVERY_MS = 60 * 60 * 1000
 const ATTACHMENT_ID = /^[A-Za-z0-9_-]{22}$/
 const DOWNLOAD = /^\/attachments\/([A-Za-z0-9_-]{22})$/
+const GONE = { received: 'recibido', expired: 'vencido' }
+const names = (value) => (value ? value.split(',').filter(Boolean) : [])
 
 const maxAgeDays = (text) => {
   if (text === undefined || text.trim() === '') return 7
@@ -66,13 +69,62 @@ export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BO
     }
   }
 
-  /** Removes a file's bytes and metadata, only when every message carrying it is in a shared channel. */
-  async function remove(id, why) {
+  /** Adds a file's name to a message's `received` or `expired` label, keeping the names already there. */
+  async function mark(app, messageId, key, name) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const view = await app.thread(messageId)
+      const message = [view.message, ...view.replies].find((found) => String(found.id) === messageId)
+      const current = message?.labels?.[key]
+      const listed = names(current)
+      if (listed.includes(name)) return
+      const value = [...listed, name].join(',').slice(0, 256)
+      try {
+        await app.label(messageId, { set: { [key]: value }, if: { [key]: current ?? null } })
+        return
+      } catch (error) {
+        if (error?.code !== 'label_conflict') throw error
+      }
+    }
+    log(`couldn't label ${messageId}`)
+  }
+
+  /** Removes a file's bytes and metadata, only when every message carrying it is in a shared channel; then labels those messages. */
+  async function remove(app, id, why) {
     if (!ATTACHMENT_ID.test(id) || !(await stored(id))) return false
-    if (carriers(id).some((message) => !message.channel.startsWith(SHARED))) return false
+    const messages = carriers(id)
+    if (messages.some((message) => !message.channel.startsWith(SHARED))) return false
     for (const name of [id, `${id}.type`, `${id}.json`, `${id}.json.type`]) await rm(join(filesDir, name), { force: true })
     log(`removed ${id} (${why})`)
+    const key = why === 'expired' ? 'expired' : 'received'
+    for (const message of messages) {
+      const file = message.attachments.find((found) => found.id === id)
+      if (file) await mark(app, String(message.id), key, file.name).catch((error) => log(`label failed: ${error?.code ?? error?.name ?? 'error'}`))
+    }
     return true
+  }
+
+  /**
+   * A 404 for a file this removed, to someone who can read a message carrying it, becomes 410 with why:
+   * `recibido: <name>` or `vencido: <name>`. Anything else is the response as it was.
+   */
+  async function gone(request, response, app) {
+    if (request.method !== 'GET' || response.status !== 404) return response
+    const id = new URL(request.url).pathname.match(DOWNLOAD)?.[1]
+    if (!id || (await stored(id))) return response
+    for (const message of carriers(id)) {
+      if (!message.channel.startsWith(SHARED)) continue
+      const file = message.attachments.find((found) => found.id === id)
+      const key = Object.keys(GONE).find((label) => names(message.labels?.[label]).includes(file?.name))
+      if (!key) continue
+      const seen = await app.fetch(new Request(new URL(`/messages/${encodeURIComponent(message.id)}`, request.url), { headers: request.headers }))
+      if (!seen.ok) continue
+      const text = `${GONE[key]}: ${file.name}`
+      return new Response(JSON.stringify({ error: { code: `attachment_${key}`, message: text } }), {
+        status: 410,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      })
+    }
+    return response
   }
 
   /** A download through the API, sent whole: received when the caller isn't the author of a shared message carrying it. */
@@ -85,18 +137,18 @@ export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BO
     const me = await app.fetch(new Request(new URL('/me', request.url), { headers: request.headers }))
     if (!me.ok) return
     const { principal } = await me.json()
-    if (shared.some((message) => message.by.principal !== principal)) await remove(id, 'downloaded')
+    if (shared.some((message) => message.by.principal !== principal)) await remove(app, id, 'downloaded')
   }
 
   const watch = {
     'attachments-received': {
       tail: SHARED,
-      run: async ({ event }) => {
+      run: async ({ event, board: app }) => {
         if (event.type !== 'reaction.added' || !CHECKS.has(event.payload.emoji)) return
         const message = event.message
         if (!message || !message.channel.startsWith(SHARED) || !message.attachments.length) return
         if (event.payload.by.principal === message.by.principal) return
-        for (const file of message.attachments) await remove(file.id, 'checked')
+        for (const file of message.attachments) await remove(app, file.id, 'checked')
       },
     },
   }
@@ -148,7 +200,7 @@ export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BO
         labels: { kind: 'request' },
         id: `attachment-request-${message.id}`,
       })
-      for (const file of pending) if (await remove(file.id, 'expired')) removed += 1
+      for (const file of pending) if (await remove(app, file.id, 'expired')) removed += 1
     }
     return removed
   }
@@ -161,5 +213,5 @@ export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BO
     return timer
   }
 
-  return { watch, served, sweep, start }
+  return { watch, served, gone, sweep, start }
 }

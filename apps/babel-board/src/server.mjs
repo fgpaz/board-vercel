@@ -49,7 +49,8 @@ const inspectorBoard = new Proxy(app, {
       if (assertion) headers.set('cf-access-jwt-assertion', assertion)
       const profile = incoming.headers.get('x-board-profile')
       if (as !== null && as !== undefined && profile) headers.set('x-board-profile', profile)
-      return app.fetch(new Request(new URL(path, boardUrl.origin), { ...requestInit, headers }))
+      const request = new Request(new URL(path, boardUrl.origin), { ...requestInit, headers })
+      return receipts.gone(request, await app.fetch(request), app)
     }
     const value = Reflect.get(target, key, target)
     return typeof value === 'function' ? value.bind(target) : value
@@ -180,7 +181,7 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
     const request = new Request(target, init)
     const response = target.pathname === '/inspect' || target.pathname.startsWith('/inspect/')
       ? await inspectorContext.run(request, () => inspect(request))
-      : await app.fetch(request)
+      : await receipts.gone(request, await app.fetch(request), app)
     outgoing.writeHead(response.status, Object.fromEntries(response.headers))
     if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
     else outgoing.end()
