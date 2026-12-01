@@ -40,7 +40,7 @@ test('shared files go once received or expired, and only then', async (t) => {
     const headers = new Headers(init.headers)
     headers.set('x-test-person', who)
     const request = new Request(new URL(path, origin), { ...init, headers })
-    const response = await app.fetch(request)
+    const response = await receipts.gone(request, await app.fetch(request), app)
     const body = new Uint8Array(await response.arrayBuffer())
     await receipts.served(request, response.status, app)
     return { status: response.status, body }
@@ -51,26 +51,35 @@ test('shared files go once received or expired, and only then', async (t) => {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel, text, attachments: attachments.map((file) => file.id) }),
   })).message
   const kept = async (id) => stat(join(dataDir, 'local', 'board', 'attachments', id)).then(() => true, () => false)
+  const labels = async (id) => (await app.thread(id)).message.labels
+  const said = (result) => json(result).error.message
 
   // Downloaded: the author's own download keeps it; the other person's removes it after it's sent whole.
   const a = await upload('ada', 'a.txt')
-  await post('ada', 'c/ada-bob', 'para @[bob@acme.test]', [a])
+  const sent = await post('ada', 'c/ada-bob', 'para @[bob@acme.test]', [a])
   await until(async () => (await call('ada', `/attachments/${a.id}`)).status === 200, 'the read tables')
   assert.equal(await kept(a.id), true, "the author's download keeps it")
   const got = await call('bob', `/attachments/${a.id}`)
   assert.equal(got.status, 200)
   assert.equal(new TextDecoder().decode(got.body), 'bytes of a.txt', 'the download finishes whole')
   assert.equal(await kept(a.id), false, "the recipient's download removes it")
-  assert.equal((await call('bob', `/attachments/${a.id}`)).status, 404)
+  await until(async () => (await labels(sent.id)).received === 'a.txt', 'the received label')
+  const again = await call('bob', `/attachments/${a.id}`)
+  assert.equal(again.status, 410)
+  assert.equal(said(again), 'recibido: a.txt')
+  assert.equal(said(await call('ada', `/attachments/${a.id}`)), 'recibido: a.txt', 'the author sees why too')
 
   // Checked: the author's ✅ keeps it, the other person's removes it.
   const b = await upload('ada', 'b.txt')
-  const checked = await post('ada', 'c/ada-bob', 'otro', [b])
+  const b2 = await upload('ada', 'b2.txt')
+  const checked = await post('ada', 'c/ada-bob', 'otro', [b, b2])
   await call('ada', `/messages/${checked.id}/reactions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ emoji: 'check' }) })
   await sleep(500)
   assert.equal(await kept(b.id), true, "the author's check keeps it")
   await call('bob', `/messages/${checked.id}/reactions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ emoji: 'white_check_mark' }) })
-  await until(async () => !(await kept(b.id)), "bob's check")
+  await until(async () => !(await kept(b.id)) && !(await kept(b2.id)), "bob's check")
+  await until(async () => (await labels(checked.id)).received === 'b.txt,b2.txt', 'both names, in order')
+  assert.equal(said(await call('bob', `/attachments/${b2.id}`)), 'recibido: b2.txt')
 
   // Outside c/ nothing goes: a download by someone else keeps a babel/ file.
   const c = await upload('ada', 'c.txt')
@@ -86,6 +95,11 @@ test('shared files go once received or expired, and only then', async (t) => {
   await app.createGrants([{ principals: [{ kind: 'oidc', issuer: 'https://acme.cloudflareaccess.com', claims: { sub: ['ada-sub', 'bob-sub'], email: [people.ada, people.bob] } }], can: { 'c/ada-bob/': ['read', 'post', 'react', 'label'] } }])
   assert.equal(await receipts.sweep(app, Date.now() + 2 * 60 * 60 * 1000), 1)
   assert.equal(await kept(d.id), false)
+  await until(async () => (await labels(late.id)).expired === 'd.txt', 'the expired label')
+  const expired = await call('bob', `/attachments/${d.id}`)
+  assert.equal(expired.status, 410)
+  assert.equal(said(expired), 'vencido: d.txt')
+  assert.equal((await call('bob', '/attachments/AAAAAAAAAAAAAAAAAAAAAA')).status, 404, 'an unknown file is still 404')
   assert.equal(await kept(c.id), true, 'the sweep leaves babel/ alone')
   assert.equal(await receipts.sweep(app, Date.now() + 2 * 60 * 60 * 1000), 0, 'idempotent')
   const thread = await app.thread(late.id)
