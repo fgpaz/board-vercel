@@ -51,7 +51,7 @@ const upstream = (permissions) => ({
   '*': permissions, 'babel/': permissions, 'c/': permissions, 'config': ['read'], 'config/': [], 'bots/': [], 'shared/': [], 'project/': [],
 })
 const adminCan = {
-  ...base, '*': 'all', 'babel/': 'all', 'c/': 'all', 'config': 'all', 'bots/gabriel/': 'all', 'config/gabriel/': 'all',
+  ...base, '*': 'all', 'babel/': 'all', 'c/': 'all', 'shared/': 'all', 'config': 'all', 'bots/gabriel/': 'all', 'config/gabriel/': 'all',
 }
 const personal = { 'bots/jaz/': 'all', 'config/jaz/': 'all' }
 const UP = ['read', 'post', 'react', 'label', 'sync']

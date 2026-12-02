@@ -56,10 +56,14 @@ const adminCan = (people) => ({
   '*': 'all',
   'babel/': 'all',
   'c/': 'all',
+  // board_share creates one grant per set of people under shared/, as it did under c/: that needs manage there.
+  'shared/': 'all',
   'config': 'all',
   [`bots/${people}/`]: 'all',
   [`config/${people}/`]: 'all',
 })
+/** The administrator's v3 shape before shared/ became manageable (02/12/2026, b23b4de). */
+const adminV3 = (people) => ({ ...adminCan(people), 'shared/': [] })
 /** A person's own channel and their personal configuration: nobody else's. */
 const personal = (person) => ({ [`bots/${person}/`]: 'all', [`config/${person}/`]: 'all' })
 
@@ -79,8 +83,8 @@ function seeds(issuer, people) {
     seed({ kind: 'all-apps' }, upstream(UPAPP), [LEGACY.apps]),
     // Administrators write the tenant's configuration, in `config` and in their own channel.
     ...configured.filter((person) => person.admin).flatMap((person) => [
-      seed(admin(person.name), adminCan(person.name), [LEGACY.admin]),
-      seed(installation(person.name), adminCan(person.name), [LEGACY.admin]),
+      seed(admin(person.name), adminCan(person.name), [LEGACY.admin, adminV3(person.name)]),
+      seed(installation(person.name), adminCan(person.name), [LEGACY.admin, adminV3(person.name)]),
     ]),
     // Everyone else: their own bots/ and config/<person>/, nothing more.
     ...configured.filter((person) => !person.admin).flatMap((person) => [

@@ -33,7 +33,7 @@ Each channel family has one audience rule and one use. Nothing is `* = all` any 
 | `all-users`, oidc `installation:*` | `* = none`, `babel/ = all`, `c/ = none`, `config = read`, `config/ = none`, `bots/ = none`, `shared/ = none`, `project/ = none` |
 | upstream `all-projects` / `all-apps` | their starting permissions on `*`, `babel/` and `c/`; the v3 families `none`; `config = read` |
 | each person who is not an administrator: `{kind: 'user', userId}` and oidc `installation:<person>:*` | `bots/<person>/ = all`, `config/<person>/ = all` |
-| each administrator: `{kind: 'user', userId}` and oidc `installation:<admin>:*` | `* = all`, `babel/ = all`, `c/ = all`, `config = all`, `config/ = none`, `bots/ = none` but `bots/<admin>/ = all`, `shared/ = none`, `project/ = none`, `config/<admin>/ = all` |
+| each administrator: `{kind: 'user', userId}` and oidc `installation:<admin>:*` | `* = all`, `babel/ = all`, `c/ = all`, `config = all`, `config/ = none`, `bots/ = none` but `bots/<admin>/ = all`, `shared/ = all` (board_share needs manage there to grant each people-set; manage implies read, as with `c/`), `project/ = none`, `config/<admin>/ = all` |
 
 - `bots/<person>/`: that person and their installations; nobody else.
 - `config` is one thread per tenant key (exact channel): everyone reads, administrators write. `config/<person>/` is that person's alone, so the `config/` subtree stays closed to everyone but its owner.
