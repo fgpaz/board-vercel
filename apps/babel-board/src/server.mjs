@@ -12,7 +12,7 @@ import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardP
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
-import { ensureShareGrant, ShareError, sharePeople, shareRequester } from './share.mjs'
+import { ensureShareGrant, SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -179,6 +179,19 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
   if (incoming.method === 'GET' && incoming.url === '/' && (incoming.headers.accept ?? '').includes('text/html')) {
     outgoing.writeHead(302, { location: '/inspect', 'cache-control': 'no-store' })
     outgoing.end()
+    return
+  }
+  // Discovery publishes the share route too, so a client that admits only published routes reaches it.
+  if (incoming.method === 'GET' && incoming.url === '/openapi.json') {
+    try {
+      const document = await (await app.request('/openapi.json')).json()
+      document.paths = { ...document.paths, [SHARE_PATH]: shareOpenApi }
+      outgoing.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.end(`${JSON.stringify(document)}\n`)
+    } catch {
+      outgoing.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.end('{"error":"internal_error"}\n')
+    }
     return
   }
   // Anyone shares with anyone here: the caller names the people, and the board grants the set with

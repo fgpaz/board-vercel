@@ -4,6 +4,44 @@
  * touches it (it names one principal per grant; a share names at least two).
  */
 
+/** Where a share is asked for, and how the server publishes it in `/openapi.json`. */
+export const SHARE_PATH = '/babel/share'
+export const shareOpenApi = {
+  post: {
+    operationId: 'shareChannel',
+    summary: 'Share a channel with a set of people, whoever you are',
+    requestBody: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: {
+            $schema: 'https://json-schema.org/draft/2020-12/schema',
+            type: 'object',
+            additionalProperties: false,
+            required: ['people'],
+            properties: { people: { type: 'array', minItems: 1, maxItems: 31, items: { type: 'string', maxLength: 64 } } },
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: 'The one grant of the people-set',
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['channel', 'grant', 'created'],
+              properties: { channel: { type: 'string' }, grant: { type: 'string' }, created: { type: 'boolean' } },
+            },
+          },
+        },
+      },
+    },
+  },
+}
+
 /** The permissions a shared people-set gets. */
 export const SHARE_CAN = ['read', 'post', 'react', 'label']
 
