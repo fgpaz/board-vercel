@@ -11,6 +11,7 @@ import { inspector } from '@vercel/board/inspect'
 import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardPeople } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
+import { sensitiveNotices } from './notices.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -28,7 +29,9 @@ if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || 
 const backend = local({ dir: dataDir })
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const receipts = attachmentReceipts({ dataDir })
-const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: receipts.watch })
+// A sensitive `config` key tells its administrators at once; every other watcher keeps its own channel.
+const notices = sensitiveNotices({ people })
+const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: { ...receipts.watch, ...notices.watch } })
 receipts.start(app)
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.

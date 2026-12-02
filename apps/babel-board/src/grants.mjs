@@ -7,31 +7,96 @@ const canon = (value) => Array.isArray(value) ? value.map(canon)
 const same = (left, right) => JSON.stringify(canon(left)) === JSON.stringify(canon(right))
 // Board stores a user principal with `email: null`; a seed names it without.
 const bare = (principal) => Object.fromEntries(Object.entries(principal).filter(([, value]) => value !== null))
-/** A seed's grant: it names that principal alone, only on the seed's patterns (`*`, `c/`, `config/`), never a shared channel's. */
-const seeded = (grant, seed) => grant.principals?.length === 1 && same(bare(grant.principals[0]), seed.principal)
-  && Object.keys(grant.can ?? {}).every((pattern) => Object.hasOwn(seed.can, pattern))
+/** A grant a seed owns: it names that principal alone, and says one of the seed's shapes, current or earlier. */
+const seeded = (grant, seed, shapes) => grant.principals?.length === 1 && same(bare(grant.principals[0]), seed.principal)
+  && shapes.some((shape) => same(grant.can, shape))
+
+/**
+ * The shapes every seed had before v3 (02/12/2026). A grant of one is that seed's own: the reconciler
+ * updates it in place, so changing a seed's patterns leaves no duplicate and no orphan. Append the
+ * shape a seed has now whenever its patterns change again.
+ */
+const LEGACY = {
+  base: { '*': 'all', 'c/': [], 'config/': ['read'] },
+  projects: { '*': ['read', 'post', 'react', 'label', 'sync'], 'config/': ['read'] },
+  apps: { '*': ['read', 'post', 'react', 'label'], 'config/': ['read'] },
+  admin: { '*': 'all', 'c/': 'all' },
+}
+
+/**
+ * The tenant's channel design v3: each family has one audience rule, and nothing is `* = all` but a
+ * channel the design names. `config` is one thread per tenant key: everyone reads, administrators
+ * write; `config/<person>/` is that person's. `babel/` keeps the access the history already assumes.
+ */
+const BASE = {
+  '*': [],
+  'babel/': 'all',
+  'c/': [],
+  'config': ['read'],
+  'config/': [],
+  'bots/': [],
+  'shared/': [],
+  'project/': [],
+}
+const UPLINK = ['read', 'post', 'react', 'label', 'sync']
+const UPAPP = ['read', 'post', 'react', 'label']
+/** What upstream's starting grants keep, now that the v3 families are named: the history and shared channels, `config` to read. */
+const upstream = (permissions) => ({
+  '*': permissions,
+  'babel/': permissions,
+  'c/': permissions,
+  'config': ['read'],
+  'config/': [],
+  'bots/': [],
+  'shared/': [],
+  'project/': [],
+})
+const adminCan = (people) => ({
+  ...BASE,
+  '*': 'all',
+  'babel/': 'all',
+  'c/': 'all',
+  'config': 'all',
+  [`bots/${people}/`]: 'all',
+  [`config/${people}/`]: 'all',
+})
+/** A person's own channel and their personal configuration: nobody else's. */
+const personal = (person) => ({ [`bots/${person}/`]: 'all', [`config/${person}/`]: 'all' })
+
+/** Every seed the tenant's configuration implies, each naming one principal. */
+function seeds(issuer, people) {
+  const configured = [...people.values()]
+  const admin = (userId) => ({ kind: 'user', userId })
+  const installation = (person) => ({ kind: 'oidc', issuer, claims: { sub: `installation:${person}:*` } })
+  const seed = (principal, can, legacy) => ({ principal, can, legacy })
+  return [
+    // People and their installations: the history channel, the shared channels already granted to
+    // each set of people, and their own bots/ and config/<person>/.
+    seed({ kind: 'all-users' }, BASE, [LEGACY.base]),
+    seed({ kind: 'oidc', issuer, claims: { sub: 'installation:*' } }, BASE, [LEGACY.base]),
+    // Upstream's starting grants stay seeded; the v3 families are closed to them too.
+    seed({ kind: 'all-projects', environments: ['production', 'preview', 'development'] }, upstream(UPLINK), [LEGACY.projects]),
+    seed({ kind: 'all-apps' }, upstream(UPAPP), [LEGACY.apps]),
+    // Administrators write the tenant's configuration, in `config` and in their own channel.
+    ...configured.filter((person) => person.admin).flatMap((person) => [
+      seed(admin(person.name), adminCan(person.name), [LEGACY.admin]),
+      seed(installation(person.name), adminCan(person.name), [LEGACY.admin]),
+    ]),
+    // Everyone else: their own bots/ and config/<person>/, nothing more.
+    ...configured.filter((person) => !person.admin).flatMap((person) => [
+      seed(admin(person.name), personal(person.name), []),
+      seed(installation(person.name), personal(person.name), []),
+    ]),
+  ]
+}
 
 /** Reconcile the tenant's seed grants from configuration on every startup. */
 export async function ensureAccessGrants(board, issuer, people, installations) {
   const existing = await board.grants()
   let writes = 0
-  // `config/` holds the tenant's settings (one thread per key): everyone reads, only administrators write.
-  const config = { 'config/': ['read'] }
-  const desired = [
-    { principal: { kind: 'all-users' }, can: { '*': 'all', 'c/': [], ...config } },
-    // Installations are workflows, outside all-users: the same base access, by their sub prefix.
-    { principal: { kind: 'oidc', issuer, claims: { sub: 'installation:*' } }, can: { '*': 'all', 'c/': [], ...config } },
-    // Upstream's starting grants g2 and g3 also post everywhere: same cap on `config/`.
-    { principal: { kind: 'all-projects', environments: ['production', 'preview', 'development'] }, can: { '*': ['read', 'post', 'react', 'label', 'sync'], ...config } },
-    { principal: { kind: 'all-apps' }, can: { '*': ['read', 'post', 'react', 'label'], ...config } },
-    ...[...people.values()].filter((person) => person.admin).flatMap((person) => [
-      { principal: { kind: 'user', userId: person.name }, can: { '*': 'all', 'c/': 'all' } },
-      { principal: { kind: 'oidc', issuer, claims: { sub: `installation:${person.name}:*` } }, can: { '*': 'all', 'c/': 'all' } },
-    ]),
-  ]
 
-  for (const seed of desired) {
-    const [grant, ...repeated] = existing.filter((item) => seeded(item, seed))
+  for (const seed of seeds(issuer, people)) {
+    const [grant, ...repeated] = existing.filter((item) => seeded(item, seed, [seed.can, ...seed.legacy]))
     // Earlier startups added a seed again when they missed the stored form: keep one.
     for (const extra of repeated) {
       await board.revokeGrant(extra.id)

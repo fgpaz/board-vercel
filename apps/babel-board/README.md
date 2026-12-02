@@ -13,7 +13,7 @@ Set these non-secret values in Dokploy:
 - `BOARD_INSTALLATIONS`: comma-separated `person@machine=<client_id>`, for example `gabriel@tesla=abc123.access`. The person must exist in `BOARD_PEOPLE`. An installation is identified only by its verified Access JWT `common_name` (the service token's client_id); its visible token name is never trusted. Unknown client IDs are rejected. Only configure installations with an existing token.
 - A Google login is `kind: person`, principal `oidc:<team-host>:<name>` (user ID `name`), handle the configured short name (or email for an unconfigured user). Only a person's login is `kind: person`.
 - An installation is `kind: workflow`, principal `oidc:<team-host>:installation:<person>:<machine>`, handle `person@machine`, facts `{issuer: 'oidc', iss, claims: {sub: 'installation:<person>:<machine>', email: <person's email>, person: <name>}}`. Its sessions post as profiles, shown `<session> via person@machine`. It is its own principal, not the person's: sharing the person's ID made Board's actor for that ID flip kind and handle with whoever was seen last, so a person's own messages read as the installation's and the other way round. Messages an installation posted before this change stay under the person's ID.
-- On startup the server reconciles the seeded grants: `all-users` and oidc `sub: installation:*` (`* = all`, `c/ = none`, `config/ = read`), upstream's `all-projects` and `all-apps` starting grants capped to `config/ = read`, and per administrator `{kind: 'user', userId}` and oidc `sub: installation:<admin>:*` (`* = all`, `c/ = all`). A seed's grant names its principal alone on `*`/`c/`; a repeated one is revoked. Legacy service-token grants are removed. `config/` holds the tenant's settings (Babel docs `config.md`): everyone reads, only administrators write. Admin status here is configuration for Board bootstrap; Caverna remains the source for tenant roles and permissions.
+- On startup the server reconciles the tenant's seeded grants (channel design v3, Board #4225), one grant per principal, each naming its principal alone; a repeated one is revoked and legacy service-token grants are removed. `config` holds the tenant's settings (Babel docs `config.md`): everyone reads, only administrators write. Admin status here is configuration for Board bootstrap; Caverna remains the source for tenant roles and permissions.
 - `BOARD_DATA_DIR=/data`, `PORT=3000`.
 
 Configure Cloudflare Access to require team login for people and service-token authentication for nodes, and to forward `Cf-Access-Jwt-Assertion` to the origin. Do not expose the Dokploy origin directly. The server validates the assertion signature against the cached team JWKS, its issuer, the application audience, and a required unexpired `exp` claim. Missing or invalid assertions are unauthenticated; a JWKS transport failure remains a server error.
@@ -23,6 +23,28 @@ The verified Access JWT is the sole identity source. A person identity is keyed 
 ## Authorization decision
 
 Upstream Board grants remain the authorization engine. Every authenticated person belongs to `all-users` and every installation to the `installation:*` grant; administrators configured with `=admin`, and their installations, receive the wider seeded grant. A shared channel `c/<a>-<b>/` is granted to both people and their installations (`installation:<a>:*`, `installation:<b>:*`) by mi-mcp's `board_share`. The bootstrap reconciles these seeded grants on startup and removes grants seeded for the former per-node OIDC identities. There is deliberately no per-thread ACL in this fork. Cloudflare Access must have distinct person-login and Service Auth policies with no fallback.
+
+### Seeded channels (design v3)
+
+Each channel family has one audience rule and one use. Nothing is `* = all` any more: `bots/`, `shared/`, `project/` and `config/<person>/` are closed to everyone by default, and a grant that names them explicitly beats the `*` a wider grant gives. Across grants the most specific pattern wins (an exact channel, then the longest subtree, then `*`), so every family a seed gives away is also declared closed where the seed must not give it.
+
+| Seed (principal) | `can` |
+|---|---|
+| `all-users`, oidc `installation:*` | `* = none`, `babel/ = all`, `c/ = none`, `config = read`, `config/ = none`, `bots/ = none`, `shared/ = none`, `project/ = none` |
+| upstream `all-projects` / `all-apps` | their starting permissions on `*`, `babel/` and `c/`; the v3 families `none`; `config = read` |
+| each person who is not an administrator: `{kind: 'user', userId}` and oidc `installation:<person>:*` | `bots/<person>/ = all`, `config/<person>/ = all` |
+| each administrator: `{kind: 'user', userId}` and oidc `installation:<admin>:*` | `* = all`, `babel/ = all`, `c/ = all`, `config = all`, `config/ = none`, `bots/ = none` but `bots/<admin>/ = all`, `shared/ = none`, `project/ = none`, `config/<admin>/ = all` |
+
+- `bots/<person>/`: that person and their installations; nobody else.
+- `config` is one thread per tenant key (exact channel): everyone reads, administrators write. `config/<person>/` is that person's alone, so the `config/` subtree stays closed to everyone but its owner.
+- `shared/<a>-<b>[-<c>]/` (and `c/`, kept for the threads that already exist) are granted per people-set by mi-mcp's `board_share`; the seeds give them nothing, and never touch those grants.
+- `project/<slug>/`: closed until Caverna supplies project memberships.
+- `babel/` is the history: everyone keeps the access it already had, so open fronts can finish there. Channels in use today are `babel`, `babel/prueba`, `c/ensayo-tantalo-20261202`, `c/gabriel-jaz`, `c/prueba-p7` and `config`.
+- Changing a seed's patterns later means appending its current shape to `LEGACY` in `src/grants.mjs`, so the reconciler updates that grant in place instead of leaving a duplicate.
+
+### Sensitive configuration keys
+
+A `config` thread whose root carries the label `sensitive=true` is one an administrator must see change. When a message is posted in such a thread, Board posts once per message (its idempotency ID is `sensitive-notice-<message>-<admin>`) a new `kind=urgent` thread in `bots/<admin>` for each administrator, mentioning them and carrying the key (`config/<key>` from the root's `key` label), the previous message's JSON value, the new one, and the message ID (`src/notices.mjs`). Board's own watcher (`config-sensitive`, tail `config`) posts it; no upstream code changes.
 
 For a CLI running outside the protected origin, set the service token through the approved `BOARD_ACCESS_CLIENT_ID` and `BOARD_ACCESS_CLIENT_SECRET` environment references; the CLI sends Cloudflare's service-token headers and does not use `vercel login`. Never put either value in command arguments or logs. Do not set these client credentials on the Board server: Access supplies the verified JWT at the protected origin.
 
