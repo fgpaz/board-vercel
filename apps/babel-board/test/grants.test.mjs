@@ -51,8 +51,10 @@ const upstream = (permissions) => ({
   '*': permissions, 'babel/': permissions, 'c/': permissions, 'config': ['read'], 'config/': [], 'bots/': [], 'shared/': [], 'project/': [],
 })
 const adminCan = {
-  ...base, '*': 'all', 'babel/': 'all', 'c/': 'all', 'shared/': 'all', 'config': 'all', 'bots/gabriel/': 'all', 'config/gabriel/': 'all',
+  ...base, '*': 'all', 'babel/': 'all', 'c/': 'all', 'config': 'all', 'bots/gabriel/': 'all', 'config/gabriel/': 'all',
 }
+/** The shape the seed had while `shared/` was manageable (6be156f4): the reconciler updates it in place. */
+const adminShared = { ...adminCan, 'shared/': 'all' }
 const personal = { 'bots/jaz/': 'all', 'config/jaz/': 'all' }
 const UP = ['read', 'post', 'react', 'label', 'sync']
 const AP = ['read', 'post', 'react', 'label']
@@ -160,4 +162,32 @@ test('a person who is not an administrator sees only their own bots/, their conf
   assert.deepEqual(as(jaz, 'shared/gabriel-jaz').permissions, [])
   assert.deepEqual(as(jaz, 'project/caverna').permissions, [])
   assert.deepEqual(as(jaz, 'anything-else').permissions, [])
+})
+
+test('an administrator seed from 6be156f4 updates in place, with shared/ closed again', async () => {
+  const board = fakeBoard([
+    { principals: [{ email: null, kind: 'user', userId: 'gabriel' }], can: adminShared },
+    { principals: [{ claims: { sub: 'installation:gabriel:*' }, issuer, kind: 'oidc' }], can: adminShared },
+  ])
+  await ensureAccessGrants(board, issuer, people, installations)
+  const admins = board.state.filter((grant) => grant.can['*'] === 'all' && Object.keys(grant.can).includes('bots/gabriel/'))
+  assert.equal(admins.length, 2)
+  for (const grant of admins) assert.deepEqual(grant.can, adminCan)
+  assert.deepEqual(explanation(board.state, gabriel, 'shared/gabriel-jaz').permissions, [])
+})
+
+test('the reconciler never touches a grant a share made', async () => {
+  const can = { 'shared/gabriel-jaz/': ['read', 'post', 'react', 'label'] }
+  const principals = [
+    { email: null, kind: 'user', userId: 'gabriel' },
+    { email: null, kind: 'user', userId: 'jaz' },
+    { claims: { sub: 'installation:gabriel:*' }, issuer, kind: 'oidc' },
+    { claims: { sub: 'installation:jaz:*' }, issuer, kind: 'oidc' },
+  ]
+  const board = fakeBoard([{ principals, can }])
+  assert.equal(await ensureAccessGrants(board, issuer, people, installations), 8)
+  const shares = board.state.filter((grant) => Object.hasOwn(grant.can, 'shared/gabriel-jaz/'))
+  assert.equal(shares.length, 1)
+  assert.deepEqual(shares[0].can, can)
+  assert.deepEqual(shares[0].principals, principals)
 })

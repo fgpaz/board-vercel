@@ -12,6 +12,7 @@ import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardP
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
+import { ensureShareGrant, ShareError, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -112,6 +113,22 @@ function scheduleDailyBackup() {
 }
 scheduleDailyBackup()
 
+/** A share request's JSON body, up to 64 KB: a set of names, and nothing else to read. */
+async function readJson(incoming) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of incoming) {
+    size += chunk.length
+    if (size > 64 * 1024) throw new ShareError(413, 'body_too_large', 'the body is at most 64 KB')
+    chunks.push(chunk)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    throw new ShareError(400, 'invalid_json', 'the body is JSON')
+  }
+}
+
 const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgoing) => {
   if (incoming.method === 'GET' && incoming.url === '/healthz') {
     outgoing.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
@@ -162,6 +179,33 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
   if (incoming.method === 'GET' && incoming.url === '/' && (incoming.headers.accept ?? '').includes('text/html')) {
     outgoing.writeHead(302, { location: '/inspect', 'cache-control': 'no-store' })
     outgoing.end()
+    return
+  }
+  // Anyone shares with anyone here: the caller names the people, and the board grants the set with
+  // its own authority, since the design closes shared/ even to administrators.
+  if (incoming.method === 'POST' && incoming.url === '/babel/share') {
+    const reply = (status, body) => {
+      outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.end(`${JSON.stringify(body)}\n`)
+    }
+    try {
+      const headers = new Headers()
+      for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+      const identity = await access({ headers })
+      if (!identity) {
+        reply(401, { error: { code: 'unauthorized', message: 'unauthenticated' } })
+        return
+      }
+      const caller = shareRequester(identity, people)
+      if (!caller) {
+        reply(403, { error: { code: 'no_person', message: `${identity.handle} is not a configured person` } })
+        return
+      }
+      reply(200, await ensureShareGrant(app, issuer, sharePeople(await readJson(incoming), caller, people)))
+    } catch (error) {
+      if (error instanceof ShareError) reply(error.status, { error: { code: error.code, message: error.message } })
+      else reply(500, { error: { code: 'internal_error', message: 'internal error' } })
+    }
     return
   }
 

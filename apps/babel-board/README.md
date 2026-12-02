@@ -22,7 +22,7 @@ The verified Access JWT is the sole identity source. A person identity is keyed 
 
 ## Authorization decision
 
-Upstream Board grants remain the authorization engine. Every authenticated person belongs to `all-users` and every installation to the `installation:*` grant; administrators configured with `=admin`, and their installations, receive the wider seeded grant. A shared channel `c/<a>-<b>/` is granted to both people and their installations (`installation:<a>:*`, `installation:<b>:*`) by mi-mcp's `board_share`. The bootstrap reconciles these seeded grants on startup and removes grants seeded for the former per-node OIDC identities. There is deliberately no per-thread ACL in this fork. Cloudflare Access must have distinct person-login and Service Auth policies with no fallback.
+Upstream Board grants remain the authorization engine. Every authenticated person belongs to `all-users` and every installation to the `installation:*` grant; administrators configured with `=admin`, and their installations, receive the wider seeded grant. A shared channel `c/<a>-<b>/` is granted to both people and their installations (`installation:<a>:*`, `installation:<b>:*`) by mi-mcp's `board_share`; a `shared/<a>-<b>-…/` set is granted by `POST /babel/share` (below). The bootstrap reconciles these seeded grants on startup and removes grants seeded for the former per-node OIDC identities. There is deliberately no per-thread ACL in this fork. Cloudflare Access must have distinct person-login and Service Auth policies with no fallback.
 
 ### Seeded channels (design v3)
 
@@ -33,14 +33,22 @@ Each channel family has one audience rule and one use. Nothing is `* = all` any 
 | `all-users`, oidc `installation:*` | `* = none`, `babel/ = all`, `c/ = none`, `config = read`, `config/ = none`, `bots/ = none`, `shared/ = none`, `project/ = none` |
 | upstream `all-projects` / `all-apps` | their starting permissions on `*`, `babel/` and `c/`; the v3 families `none`; `config = read` |
 | each person who is not an administrator: `{kind: 'user', userId}` and oidc `installation:<person>:*` | `bots/<person>/ = all`, `config/<person>/ = all` |
-| each administrator: `{kind: 'user', userId}` and oidc `installation:<admin>:*` | `* = all`, `babel/ = all`, `c/ = all`, `config = all`, `config/ = none`, `bots/ = none` but `bots/<admin>/ = all`, `shared/ = all` (board_share needs manage there to grant each people-set; manage implies read, as with `c/`), `project/ = none`, `config/<admin>/ = all` |
+| each administrator: `{kind: 'user', userId}` and oidc `installation:<admin>:*` | `* = all`, `babel/ = all`, `c/ = all`, `config = all`, `config/ = none`, `bots/ = none` but `bots/<admin>/ = all`, `shared/ = none`, `project/ = none`, `config/<admin>/ = all` |
 
 - `bots/<person>/`: that person and their installations; nobody else.
 - `config` is one thread per tenant key (exact channel): everyone reads, administrators write. `config/<person>/` is that person's alone, so the `config/` subtree stays closed to everyone but its owner.
-- `shared/<a>-<b>[-<c>]/` (and `c/`, kept for the threads that already exist) are granted per people-set by mi-mcp's `board_share`; the seeds give them nothing, and never touch those grants.
+- `shared/<a>-<b>[-<c>]/` (and `c/`, kept for the threads that already exist) are granted per people-set by `POST /babel/share`; the seeds give them nothing, and never touch those grants (a seed names one principal, a share names at least two).
 - `project/<slug>/`: closed until Caverna supplies project memberships.
 - `babel/` is the history: everyone keeps the access it already had, so open fronts can finish there. Channels in use today are `babel`, `babel/prueba`, `c/ensayo-tantalo-20261202`, `c/gabriel-jaz`, `c/prueba-p7` and `config`.
 - Changing a seed's patterns later means appending its current shape to `LEGACY` in `src/grants.mjs`, so the reconciler updates that grant in place instead of leaving a duplicate.
+
+### Sharing with people: `POST /babel/share`
+
+Any configured person, or one of their installations, shares a channel with a set of people without being an administrator. The body names them: `{"people": ["jaz", "ana"]}`. The caller's own person always joins the set, each name must exist in `BOARD_PEOPLE`, and the set is sorted, so `["jaz"]` from gabriel is `shared/gabriel-jaz/`.
+
+The server answers `{"channel":"shared/gabriel-jaz","grant":"<id>","created":true|false}` and writes the one grant itself, with its own authority (the same in-process path the seed reconciler uses), because the design closes `shared/` even to administrators. The grant names, for each person of the set, `{kind: 'user', userId}` and oidc `{issuer, claims: {sub: 'installation:<person>:*'}}`, with `can: {'shared/<sorted people joined by ->/': ['read', 'post', 'react', 'label']}`. The same people and pattern again answer the existing grant with `created: false`; the reconciler never touches it.
+
+`401` is unauthenticated, `403` (`no_person`) is a caller that is no configured person, `400` (`unknown_person`) names the first person `BOARD_PEOPLE` doesn't have, and `400` (`invalid_people`) is a set of one.
 
 ### Sensitive configuration keys
 
