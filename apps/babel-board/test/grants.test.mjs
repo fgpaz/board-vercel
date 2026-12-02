@@ -37,12 +37,25 @@ test('reconciles all-users and admin grants idempotently and removes old node gr
     { principals: [{ kind: 'oidc', issuer, claims: { sub: 'access-service-token:aaa111.access' } }], can: { 'babel/': ['read', 'post', 'label'] } },
   ])
 
-  assert.equal(await ensureAccessGrants(board, issuer, people, installations), 5)
+  assert.equal(await ensureAccessGrants(board, issuer, people, installations), 7)
+  const config = { 'config/': ['read'] }
   assert.deepEqual(board.state, [
-    { id: 'g1', principals: [{ kind: 'all-users' }], can: { '*': 'all', 'c/': [] } },
-    { id: 'new3', principals: [{ kind: 'oidc', issuer, claims: { sub: 'installation:*' } }], can: { '*': 'all', 'c/': [] } },
-    { id: 'new4', principals: [{ kind: 'user', userId: 'gabriel' }], can: { '*': 'all', 'c/': 'all' } },
-    { id: 'new5', principals: [{ kind: 'oidc', issuer, claims: { sub: 'installation:gabriel:*' } }], can: { '*': 'all', 'c/': 'all' } },
+    { id: 'g1', principals: [{ kind: 'all-users' }], can: { '*': 'all', 'c/': [], ...config } },
+    { id: 'new3', principals: [{ kind: 'oidc', issuer, claims: { sub: 'installation:*' } }], can: { '*': 'all', 'c/': [], ...config } },
+    { id: 'new4', principals: [{ kind: 'all-projects', environments: ['production', 'preview', 'development'] }], can: { '*': ['read', 'post', 'react', 'label', 'sync'], ...config } },
+    { id: 'new5', principals: [{ kind: 'all-apps' }], can: { '*': ['read', 'post', 'react', 'label'], ...config } },
+    { id: 'new6', principals: [{ kind: 'user', userId: 'gabriel' }], can: { '*': 'all', 'c/': 'all' } },
+    { id: 'new7', principals: [{ kind: 'oidc', issuer, claims: { sub: 'installation:gabriel:*' } }], can: { '*': 'all', 'c/': 'all' } },
   ])
   assert.equal(await ensureAccessGrants(board, issuer, people, installations), 0)
+})
+
+test('caps upstream starting grants on config/ whatever their stored key order', async () => {
+  const board = fakeBoard([
+    { principals: [{ environments: ['production', 'preview', 'development'], kind: 'all-projects' }], can: { '*': ['read', 'post', 'react', 'label', 'sync'] } },
+    { principals: [{ kind: 'all-apps' }], can: { '*': ['read', 'post', 'react', 'label'] } },
+  ])
+  await ensureAccessGrants(board, issuer, people, installations)
+  assert.deepEqual(board.state.slice(0, 2).map((grant) => grant.can['config/']), [['read'], ['read']])
+  assert.equal(board.state.filter((grant) => grant.principals[0].kind === 'all-projects').length, 1)
 })
