@@ -1,9 +1,13 @@
 import { serviceSub } from './access.mjs'
 
-const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+// Key order differs between stored and seeded forms: compare canonically.
+const canon = (value) => Array.isArray(value) ? value.map(canon)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canon(value[key])]))
+  : value
+const same = (left, right) => JSON.stringify(canon(left)) === JSON.stringify(canon(right))
 // Board stores a user principal with `email: null`; a seed names it without.
 const bare = (principal) => Object.fromEntries(Object.entries(principal).filter(([, value]) => value !== null))
-/** A seed's grant: it names that principal alone, only on the seed's patterns (`*`, `c/`), never a shared channel's. */
+/** A seed's grant: it names that principal alone, only on the seed's patterns (`*`, `c/`, `config/`), never a shared channel's. */
 const seeded = (grant, seed) => grant.principals?.length === 1 && same(bare(grant.principals[0]), seed.principal)
   && Object.keys(grant.can ?? {}).every((pattern) => Object.hasOwn(seed.can, pattern))
 
@@ -11,10 +15,15 @@ const seeded = (grant, seed) => grant.principals?.length === 1 && same(bare(gran
 export async function ensureAccessGrants(board, issuer, people, installations) {
   const existing = await board.grants()
   let writes = 0
+  // `config/` holds the tenant's settings (one thread per key): everyone reads, only administrators write.
+  const config = { 'config/': ['read'] }
   const desired = [
-    { principal: { kind: 'all-users' }, can: { '*': 'all', 'c/': [] } },
+    { principal: { kind: 'all-users' }, can: { '*': 'all', 'c/': [], ...config } },
     // Installations are workflows, outside all-users: the same base access, by their sub prefix.
-    { principal: { kind: 'oidc', issuer, claims: { sub: 'installation:*' } }, can: { '*': 'all', 'c/': [] } },
+    { principal: { kind: 'oidc', issuer, claims: { sub: 'installation:*' } }, can: { '*': 'all', 'c/': [], ...config } },
+    // Upstream's starting grants g2 and g3 also post everywhere: same cap on `config/`.
+    { principal: { kind: 'all-projects', environments: ['production', 'preview', 'development'] }, can: { '*': ['read', 'post', 'react', 'label', 'sync'], ...config } },
+    { principal: { kind: 'all-apps' }, can: { '*': ['read', 'post', 'react', 'label'], ...config } },
     ...[...people.values()].filter((person) => person.admin).flatMap((person) => [
       { principal: { kind: 'user', userId: person.name }, can: { '*': 'all', 'c/': 'all' } },
       { principal: { kind: 'oidc', issuer, claims: { sub: `installation:${person.name}:*` } }, can: { '*': 'all', 'c/': 'all' } },
