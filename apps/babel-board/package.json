@@ -5,6 +5,7 @@
   "files": ["src"],
   "scripts": {
     "start": "node src/server.mjs",
+    "preview": "node src/preview.mjs",
     "test": "node --test"
   },
   "dependencies": {

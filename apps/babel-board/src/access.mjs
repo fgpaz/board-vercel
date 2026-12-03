@@ -82,10 +82,17 @@ export function cloudflareAccess({ teamDomain, audience, people = new Map(), ins
     return { from, verified: identity !== null, kind: identity?.kind ?? null, reason, claims }
   }
   // This binding is construction-only and cannot name any configured installation.
+  // The trial application normally has its own audience; a deployment that shares one origin and
+  // one Access application may opt into the same audience (`sharedAudience: true`) and separate the
+  // subjects by signed `common_name` alone. The legacy verifier never accepts that common_name as
+  // an installation, so the two subjects stay separate and neither branch falls back to the other.
+  const sharedAudience = trialGate?.sharedAudience === true
   const gate = trialGate && typeof trialGate === 'object' && !Array.isArray(trialGate)
     && typeof trialGate.commonName === 'string' && trialGate.commonName.length > 0
     && typeof trialGate.audience === 'string' && trialGate.audience.length > 0
-    && trialGate.audience === trialGate.audience.trim() && trialGate.audience !== audience
+    && trialGate.audience === trialGate.audience.trim()
+    && (sharedAudience ? trialGate.audience === audience : trialGate.audience !== audience)
+    && (trialGate.sharedAudience === undefined || typeof trialGate.sharedAudience === 'boolean')
     && !installations.has(trialGate.commonName)
     && ![...installations.values()].some((entry) => entry.name === trialGate.commonName || entry.clientId === trialGate.commonName)
     ? { commonName: trialGate.commonName, audience: trialGate.audience } : null
