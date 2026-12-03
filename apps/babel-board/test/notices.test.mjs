@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { sensitiveNotices } from '../src/notices.mjs'
 import { parseBoardPeople } from '../src/access.mjs'
+import { fakeBoard } from './fake-board.mjs'
 
 const people = parseBoardPeople('gabriel=paz@example.com=admin,jaz=jaz@example.com,ada=ada@example.com=admin')
 
@@ -9,68 +10,65 @@ const previous = { schema: 1, allowed: [{ harness: 'pi', model: 'opencode-go/dee
 const next = { schema: 1, allowed: [{ harness: 'pi', model: 'openai-codex/gpt-6.1-terra', effort: 'low' }] }
 const configText = (value) => `config/subagents — subagent policy.\n\n\`\`\`json\n${JSON.stringify(value, null, 1)}\n\`\`\``
 
-/** A board that keeps the thread and the posts a watcher makes, and nothing else. */
-const fakeBoard = ({ root, posted, replies = [] }) => {
-  const posts = new Map()
-  return {
-    posts,
-    thread: async (id) => (String(id) === String(root.id)
-      ? { message: root, replies: [...replies, posted] }
-      : { message: posted, replies: [] }),
-    post: async (channel, options) => {
-      // Board keeps one message per ID: posting the same idempotency id again adds nothing.
-      if (!posts.has(options.id)) posts.set(options.id, { channel, ...options })
-      return posts.get(options.id)
-    },
-  }
-}
-
-const sensitiveRoot = (labels) => ({
-  id: '4030', channel: 'config', re: null, labels, text: configText(previous), thread: 'config-subagents',
-})
-const reply = (text = configText(next)) => ({ id: '4151', channel: 'config', re: '4030', labels: {}, text })
-
 const run = (notices, event, app) => notices.watch['config-sensitive'].run({ event: { type: 'message.posted', ...event }, board: app })
 
-test('notifies every administrator once when a sensitive config key changes', async () => {
+/** A config thread whose root is (or isn't) a sensitive key, and a reply that changes its value. */
+async function sensitiveThread({ labels, replyText = configText(next), replyId = '4151' }) {
+  const app = fakeBoard()
+  await app.post('config', { id: '4030', text: configText(previous), labels })
+  const posted = await app.reply('4030', { id: replyId, text: replyText })
+  return { app, posted }
+}
+
+test('adds one urgent sensitive entry to every administrator inbox', async () => {
+  const { app, posted } = await sensitiveThread({ labels: { key: 'subagents', kind: 'config', sensitive: 'true' } })
   const notices = sensitiveNotices({ people })
-  const app = fakeBoard({ root: sensitiveRoot({ key: 'subagents', kind: 'config', sensitive: 'true' }), posted: reply() })
 
-  await run(notices, { message: reply() }, app)
-  // The same event again, a retry, adds no second message.
-  await run(notices, { message: reply() }, app)
+  await run(notices, { message: posted }, app)
+  // The same event again, a retry, adds no second entry.
+  await run(notices, { message: posted }, app)
 
-  assert.deepEqual([...app.posts.values()].map((post) => post.channel).sort(), ['bots/ada', 'bots/gabriel'])
-  for (const post of app.posts.values()) {
-    const admin = post.channel.slice('bots/'.length)
-    assert.equal(post.labels.kind, 'urgent')
-    assert.match(post.text, new RegExp(`@${admin}\\b`))
-    assert.match(post.text, /config\/subagents/)
-    assert.match(post.text, /message 4151/)
-    assert.ok(post.text.includes(JSON.stringify(previous, null, 1)), 'the previous JSON value')
-    assert.ok(post.text.includes(JSON.stringify(next, null, 1)), 'the new JSON value')
-    assert.equal(post.id, `sensitive-notice-4151-${admin}`)
+  const entries = [...app.messages.values()].filter((message) => message.labels?.via === 'sensitive')
+  assert.deepEqual(entries.map((entry) => entry.channel).sort(), ['bots/ada', 'bots/gabriel'])
+  for (const entry of entries) {
+    const admin = entry.channel.slice('bots/'.length)
+    assert.equal(entry.re, `inbox-${admin}`)
+    assert.equal(entry.labels.kind, 'urgent')
+    assert.equal(entry.labels.source, '4151')
+    assert.equal(entry.labels.channel, 'config')
+    assert.match(entry.text, new RegExp(`@${admin}\\b`))
+    assert.match(entry.text, /config\/subagents/)
+    assert.match(entry.text, /message 4151/)
+    assert.ok(entry.text.includes(JSON.stringify(previous, null, 1)), 'the previous JSON value')
+    assert.ok(entry.text.includes(JSON.stringify(next, null, 1)), 'the new JSON value')
+  }
+  // One inbox root per administrator, labelled per the contract, and only one after a retry.
+  for (const admin of ['ada', 'gabriel']) {
+    const roots = [...app.messages.values()].filter((message) => message.id === `inbox-${admin}`)
+    assert.equal(roots.length, 1)
+    assert.equal(roots[0].labels.kind, 'inbox')
+    assert.equal(roots[0].labels.person, admin)
   }
 })
 
 test('says nothing without a sensitive root, a reply, or the config channel', async () => {
   const cases = [
-    { root: sensitiveRoot({ key: 'subagents', kind: 'config' }), posted: reply() },
-    { root: sensitiveRoot({ key: 'subagents', sensitive: 'false' }), posted: reply() },
-    { root: sensitiveRoot({ key: 'subagents', sensitive: 'true' }), posted: { ...reply(), re: null } },
-    { root: sensitiveRoot({ key: 'subagents', sensitive: 'true' }), posted: { ...reply(), channel: 'babel' } },
+    { labels: { key: 'subagents', kind: 'config' } },
+    { labels: { key: 'subagents', kind: 'config', sensitive: 'false' } },
+    { labels: { key: 'subagents', kind: 'config', sensitive: 'true' }, reply: { re: null } },
+    { labels: { key: 'subagents', kind: 'config', sensitive: 'true' }, channel: 'babel' },
   ]
-  for (const board of cases) {
-    const notices = sensitiveNotices({ people })
-    const app = fakeBoard({ ...board, replies: [] })
-    await run(notices, { message: board.posted }, app)
-    assert.equal(app.posts.size, 0)
+  for (const item of cases) {
+    const { app, posted } = await sensitiveThread({ labels: item.labels })
+    const message = item.reply ? { ...posted, re: null } : { ...posted, channel: item.channel ?? posted.channel }
+    await run(sensitiveNotices({ people }), { message }, app)
+    assert.equal([...app.messages.values()].filter((entry) => entry.labels?.via === 'sensitive').length, 0)
   }
 })
 
 test('takes the key from the root label, else names the thread', async () => {
-  const posted = { ...reply(), re: '77' }
-  const app = fakeBoard({ root: { ...sensitiveRoot({ sensitive: 'true' }), id: '77' }, posted })
-  await sensitiveNotices({ people }).watch['config-sensitive'].run({ event: { type: 'message.posted', message: posted }, board: app })
-  assert.match(app.posts.values().next().value.text, /Sensitive key config-subagents/)
+  const { app, posted } = await sensitiveThread({ labels: { sensitive: 'true' }, replyId: '77' })
+  await run(sensitiveNotices({ people }), { message: { ...posted, re: '4030' } }, app)
+  const entry = [...app.messages.values()].find((message) => message.labels?.via === 'sensitive')
+  assert.match(entry.text, /sensitive key 4030/i)
 })

@@ -12,6 +12,7 @@ import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardP
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
+import { boardInbox, startDigest } from './inbox.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
@@ -32,8 +33,13 @@ const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const receipts = attachmentReceipts({ dataDir })
 // A sensitive `config` key tells its administrators at once; every other watcher keeps its own channel.
 const notices = sensitiveNotices({ people })
-const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: { ...receipts.watch, ...notices.watch } })
+// Each person's inbox: immediate entries as messages arrive, and the digest on this process's timer.
+const inbox = boardInbox({ people, boardUrl: boardUrl.origin })
+const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: { ...receipts.watch, ...notices.watch, ...inbox.watch } })
 receipts.start(app)
+// This deployment is one long-running container (compose.yaml, one replica): a timer here is the
+// server-side schedule. Each person's effective `board.inbox` decides when their digest sends.
+startDigest(app, { people, boardUrl: boardUrl.origin, delivered: inbox.delivered })
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
