@@ -13,15 +13,15 @@ const configText = (value) => `config/subagents — subagent policy.\n\n\`\`\`js
 const run = (notices, event, app) => notices.watch['config-sensitive'].run({ event: { type: 'message.posted', ...event }, board: app })
 
 /** A config thread whose root is (or isn't) a sensitive key, and a reply that changes its value. */
-async function sensitiveThread({ labels, replyText = configText(next), replyId = '4151' }) {
+async function sensitiveThread({ labels, replyText = configText(next), replyId = 'sensitive-test-reply' }) {
   const app = fakeBoard()
-  await app.post('config', { id: '4030', text: configText(previous), labels })
-  const posted = await app.reply('4030', { id: replyId, text: replyText })
-  return { app, posted }
+  const root = await app.post('config', { id: 'sensitive-test-root', text: configText(previous), labels })
+  const posted = await app.reply(root.id, { id: replyId, text: replyText })
+  return { app, posted, root }
 }
 
 test('adds one urgent sensitive entry to every administrator inbox', async () => {
-  const { app, posted } = await sensitiveThread({ labels: { key: 'subagents', kind: 'config', sensitive: 'true' } })
+  const { app, posted, root: configRoot } = await sensitiveThread({ labels: { key: 'subagents', kind: 'config', sensitive: 'true' } })
   const notices = sensitiveNotices({ people })
 
   await run(notices, { message: posted }, app)
@@ -32,19 +32,20 @@ test('adds one urgent sensitive entry to every administrator inbox', async () =>
   assert.deepEqual(entries.map((entry) => entry.channel).sort(), ['bots/ada', 'bots/gabriel'])
   for (const entry of entries) {
     const admin = entry.channel.slice('bots/'.length)
-    assert.equal(entry.re, `inbox-${admin}`)
+    const root = [...app.messages.values()].find((message) => message.labels?.kind === 'inbox' && message.labels?.person === admin)
+    assert.equal(entry.re, String(root.id))
     assert.equal(entry.labels.kind, 'urgent')
-    assert.equal(entry.labels.source, '4151')
+    assert.equal(entry.labels.source, String(posted.id))
     assert.equal(entry.labels.channel, 'config')
     assert.match(entry.text, new RegExp(`@${admin}\\b`))
     assert.match(entry.text, /config\/subagents/)
-    assert.match(entry.text, /message 4151/)
+    assert.match(entry.text, new RegExp(`message ${posted.id}`))
     assert.ok(entry.text.includes(JSON.stringify(previous, null, 1)), 'the previous JSON value')
     assert.ok(entry.text.includes(JSON.stringify(next, null, 1)), 'the new JSON value')
   }
   // One inbox root per administrator, labelled per the contract, and only one after a retry.
   for (const admin of ['ada', 'gabriel']) {
-    const roots = [...app.messages.values()].filter((message) => message.id === `inbox-${admin}`)
+    const roots = [...app.messages.values()].filter((message) => message.labels?.kind === 'inbox' && message.labels?.person === admin)
     assert.equal(roots.length, 1)
     assert.equal(roots[0].labels.kind, 'inbox')
     assert.equal(roots[0].labels.person, admin)
@@ -67,8 +68,8 @@ test('says nothing without a sensitive root, a reply, or the config channel', as
 })
 
 test('takes the key from the root label, else names the thread', async () => {
-  const { app, posted } = await sensitiveThread({ labels: { sensitive: 'true' }, replyId: '77' })
-  await run(sensitiveNotices({ people }), { message: { ...posted, re: '4030' } }, app)
+  const { app, posted, root } = await sensitiveThread({ labels: { sensitive: 'true' }, replyId: 'sensitive-test-reply-2' })
+  await run(sensitiveNotices({ people }), { message: { ...posted, re: String(root.id) } }, app)
   const entry = [...app.messages.values()].find((message) => message.labels?.via === 'sensitive')
-  assert.match(entry.text, /sensitive key 4030/i)
+  assert.match(entry.text, new RegExp(`sensitive key ${root.id}`, 'i'))
 })

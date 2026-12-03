@@ -7,6 +7,8 @@ const DEFAULT_AUTHOR = { kind: 'workflow', handle: 'board@tesla', name: 'board' 
 export function fakeBoard({ author = DEFAULT_AUTHOR } = {}) {
   const messages = new Map()
   const byChannel = new Map()
+  // Board's `id` on a write is an idempotency key, not the message's ID: a repeat returns the first.
+  const idem = new Map()
   let next = 1
   const now = () => new Date(Date.now()).toISOString()
 
@@ -23,20 +25,22 @@ export function fakeBoard({ author = DEFAULT_AUTHOR } = {}) {
     messages,
     posts: [],
     async post(channel, options) {
-      const id = options.id ?? `m${next++}`
-      const existing = messages.get(String(id))
+      const existing = options.id !== undefined ? idem.get(options.id) : undefined
       if (existing) return existing
+      const id = `m${next++}`
       const message = add({ id, channel, re: null, replyTo: null, thread: String(id), text: options.text, labels: options.labels ?? {}, author: options.author ?? author, createdAt: options.createdAt ?? now(), deleted: false })
+      if (options.id !== undefined) idem.set(options.id, message)
       board.posts.push({ channel, ...options, id })
       return message
     },
     async reply(rootId, options) {
       const root = messages.get(String(rootId))
       if (!root) throw new Error(`no thread ${rootId}`)
-      const id = options.id ?? `m${next++}`
-      const existing = messages.get(String(id))
+      const existing = options.id !== undefined ? idem.get(options.id) : undefined
       if (existing) return existing
+      const id = `m${next++}`
       const message = add({ id, channel: root.channel, re: String(root.id), replyTo: String(root.id), thread: String(root.id), text: options.text, labels: options.labels ?? {}, author: options.author ?? author, createdAt: options.createdAt ?? now(), deleted: false })
+      if (options.id !== undefined) idem.set(options.id, message)
       board.posts.push({ channel: root.channel, re: root.id, ...options, id })
       return message
     },

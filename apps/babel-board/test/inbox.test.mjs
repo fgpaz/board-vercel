@@ -45,7 +45,8 @@ test('a mention adds one urgent entry to the person inbox, once per source messa
   assert.equal(found.length, 1)
   const entry = found[0]
   assert.equal(entry.channel, 'bots/gabriel')
-  assert.equal(entry.re, 'inbox-gabriel')
+  const root = [...app.messages.values()].find((message) => message.labels?.kind === 'inbox' && message.labels?.person === 'gabriel')
+  assert.equal(entry.re, String(root.id))
   assert.equal(entry.labels.kind, 'urgent')
   assert.equal(entry.labels.via, 'mention')
   assert.equal(entry.labels.source, message.id)
@@ -74,8 +75,8 @@ test("never the person's own human message, nor a message in their inbox thread"
   assert.equal(entries(app).length, 0)
 
   // The inbox root exists before a message in it, as Board makes it on the first entry.
-  await app.post('bots/gabriel', { id: 'inbox-gabriel', text: 'inbox', labels: { kind: 'inbox', person: 'gabriel' } })
-  const inboxMessage = await messageIn(app, 'bots/gabriel', '@gabriel this is my inbox', human('jaz'), { root: 'inbox-gabriel' })
+  const inboxRoot = await app.post('bots/gabriel', { text: 'inbox', labels: { kind: 'inbox', person: 'gabriel' } })
+  const inboxMessage = await messageIn(app, 'bots/gabriel', '@gabriel this is my inbox', human('jaz'), { root: inboxRoot.id })
   await run(inbox, inboxMessage, app)
   assert.equal(entries(app).length, 0)
 })
@@ -148,7 +149,8 @@ test('the digest lists shared and project threads once per window, and skips imm
 
   const found = entries(app).filter((message) => message.labels.via === 'digest')
   assert.equal(found.length, 1)
-  assert.equal(found[0].re, 'inbox-gabriel')
+  const roots = [...app.messages.values()].find((message) => message.labels?.kind === 'inbox' && message.labels?.person === 'gabriel')
+  assert.equal(found[0].re, String(roots.id))
   assert.equal(found[0].labels.kind, 'note')
   assert.match(found[0].text, /shared\/gabriel-jaz/)
   assert.doesNotMatch(found[0].text, /one/)

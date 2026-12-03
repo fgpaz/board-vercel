@@ -138,6 +138,14 @@ function authoredBy(message, person) {
 /** The person wrote it as themselves, a human: never worth their own inbox. */
 const writtenByHuman = (message, person) => message.author?.kind === 'person' && String(message.author.handle).toLowerCase() === person
 
+/** Whether a message is the inbox thread's root or one of its entries: those never make entries. */
+async function inInboxThread(app, message) {
+  if (message.labels?.kind === 'inbox') return true
+  if (!message.re) return false
+  const root = (await app.thread(String(message.re)).catch(() => null))?.message
+  return root?.labels?.kind === 'inbox'
+}
+
 /** A one-line context: author, channel, thread title, and the beginning of the text. */
 function contextOf(message, root, channel) {
   const author = message.author?.via ? `${message.author.name} via ${message.author.via.name}` : (message.author?.name ?? message.author?.handle ?? 'someone')
@@ -219,10 +227,11 @@ export function boardInbox({ people, boardUrl }) {
 
   async function immediate(app, message) {
     if (!message || message.deleted) return
-    // Never the person's own human messages, and never the inbox threads themselves.
+    // Never the inbox threads themselves.
+    if (await inInboxThread(app, message)) return
+    // Never the person's own human messages.
     for (const person of configured) {
       if (writtenByHuman(message, person)) continue
-      if (message.channel === `bots/${person}` && (message.id === inboxRootId(person) || message.re === inboxRootId(person))) continue
       let via = null
       if (mentionsOf(message.text).includes(person)) via = 'mention'
       else if (recipientNames(message.labels).includes(person)) via = 'to'
