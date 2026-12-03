@@ -63,7 +63,7 @@ export function parseBoardInstallations(text, people) {
 }
 
 /** Verify Cloudflare Access JWTs; identities and grants come only from signed claims. */
-export function cloudflareAccess({ teamDomain, audience, people = new Map(), installations = new Map() }) {
+export function cloudflareAccess({ teamDomain, audience, people = new Map(), installations = new Map(), trialGate }) {
   if (typeof teamDomain !== 'string' || typeof audience !== 'string' || !audience.trim() || audience !== audience.trim())
     throw new TypeError('Cloudflare Access team domain and app audience are required')
 
@@ -81,31 +81,53 @@ export function cloudflareAccess({ teamDomain, audience, people = new Map(), ins
     const { identity, reason, from, claims } = await check(headers)
     return { from, verified: identity !== null, kind: identity?.kind ?? null, reason, claims }
   }
+  // This binding is construction-only and cannot name any configured installation.
+  const gate = trialGate && typeof trialGate === 'object' && !Array.isArray(trialGate)
+    && typeof trialGate.commonName === 'string' && trialGate.commonName.length > 0
+    && typeof trialGate.audience === 'string' && trialGate.audience.length > 0
+    && trialGate.audience === trialGate.audience.trim() && trialGate.audience !== audience
+    && !installations.has(trialGate.commonName)
+    && ![...installations.values()].some((entry) => entry.name === trialGate.commonName || entry.clientId === trialGate.commonName)
+    ? { commonName: trialGate.commonName, audience: trialGate.audience } : null
+  authenticate.checkTrialGate = async (headers) => {
+    if (!gate || installations.has(gate.commonName)
+      || [...installations.values()].some((entry) => entry.name === gate.commonName || entry.clientId === gate.commonName)) return null
+    const assertion = headers.get('cf-access-jwt-assertion')
+    if (!assertion || assertion.includes(',')) return null
+    const verified = await verifyAssertion(assertion, gate.audience)
+    if (!verified.payload || verified.payload.common_name !== gate.commonName) return null
+    return { audience: gate.audience, expiresAt: verified.expiresAt }
+  }
   return authenticate
 
-  async function check(headers) {
-    const { assertion, from } = accessAssertion(headers)
-    const fail = (reason, payload) => ({ identity: null, reason, from, claims: payload ? Object.keys(payload).sort() : null })
-    if (!assertion) return fail('no_assertion')
-
+  async function verifyAssertion(assertion, expectedAudience) {
     let payload
     try {
-      ({ payload } = await jwtVerify(assertion, jwks, { issuer, audience, algorithms: ['RS256'] }))
+      ({ payload } = await jwtVerify(assertion, jwks, { issuer, audience: expectedAudience, algorithms: ['RS256'] }))
     } catch (error) {
       const invalidAssertion = error instanceof errors.JOSEError && [
         errors.JOSEAlgNotAllowed, errors.JOSENotSupported, errors.JWSInvalid,
         errors.JWSSignatureVerificationFailed, errors.JWTClaimValidationFailed, errors.JWTExpired,
         errors.JWTInvalid, errors.JWKSNoMatchingKey,
       ].some((ErrorType) => error instanceof ErrorType)
-      if (invalidAssertion) return fail(`invalid:${error.code ?? error.name}`)
+      if (invalidAssertion) return { reason: `invalid:${error.code ?? error.name}` }
       throw error
     }
 
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
-    if (!aud.includes(audience)) return fail(`aud:${aud.length}`, payload)
-    if (payload.common_name !== undefined && aud.length !== 1) return fail(`aud:${aud.length}`, payload)
-    if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return fail('expired', payload)
-    const expiresAt = new Date(payload.exp * 1000)
+    if (!aud.includes(expectedAudience)) return { reason: `aud:${aud.length}`, rejectedPayload: payload }
+    if (payload.common_name !== undefined && aud.length !== 1) return { reason: `aud:${aud.length}`, rejectedPayload: payload }
+    if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return { reason: 'expired', rejectedPayload: payload }
+    return { payload, expiresAt: new Date(payload.exp * 1000) }
+  }
+
+  async function check(headers) {
+    const { assertion, from } = accessAssertion(headers)
+    const fail = (reason, payload) => ({ identity: null, reason, from, claims: payload ? Object.keys(payload).sort() : null })
+    if (!assertion) return fail('no_assertion')
+    const verified = await verifyAssertion(assertion, audience)
+    if (!verified.payload) return fail(verified.reason, verified.rejectedPayload)
+    const { payload, expiresAt } = verified
 
     if (payload.common_name !== undefined) {
       const installation = installations.get(payload.common_name)
