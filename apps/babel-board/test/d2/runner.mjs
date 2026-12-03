@@ -11,7 +11,7 @@
 // keeps no body and no proof, and denies when its identity or storage is not accredited.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import http from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
@@ -20,11 +20,12 @@ import { fileURLToPath } from 'node:url'
 import { readVector } from './fixture.mjs'
 import { buildFacts, limitsFor, FIXTURE } from './facts.mjs'
 import { acceptRequest } from '../../src/d2/accept.mjs'
-import { LedgerUnavailable, newLedgerId, openLedger } from '../../src/d2/ledger.mjs'
+import { LedgerUnavailable, createLedger, newLedgerId, openLedger } from '../../src/d2/ledger.mjs'
 import { parseStrictJson, verifyRequest } from '../../src/d2/verify.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const childPath = join(here, 'server-child.mjs')
+const exists = (path) => access(path).then(() => true, () => false)
 
 const checks = []
 function check(name, actual, expected) {
@@ -68,7 +69,13 @@ function startChild(config) {
       if (newline < 0) return
       clearTimeout(timer)
       try {
-        resolve({ child, port: JSON.parse(stdout.slice(0, newline)).port, stderr: () => stderr })
+        const ready = JSON.parse(stdout.slice(0, newline))
+        if (ready.ready !== true || typeof ready.port !== 'number') {
+          clearTimeout(timer)
+          reject(new Error(`server refused: ${ready.error ?? 'no port'}`))
+          return
+        }
+        resolve({ child, port: ready.port, stderr: () => stderr })
       } catch (error) {
         reject(new Error(`unreadable ready line ${JSON.stringify(stdout.slice(0, 200))}: ${error.message}`))
       }
@@ -97,6 +104,7 @@ const tamperSegment = (proof, index, mutate) => {
 const vector = readVector(process.env.D2_CONTRACT_PATH ?? undefined)
 const limits = limitsFor(vector)
 const ledgerDir = await mkdtemp(join(tmpdir(), 'd2-verificador-'))
+const temporaryDirs = [ledgerDir]
 const ledgerPath = join(ledgerDir, 'consumo.sqlite')
 const ledgerId = newLedgerId()
 
@@ -127,7 +135,7 @@ const report = {
 
 try {
   // --- Real HTTP server, synthetic facts, throwaway ledger -------------------------------
-  const first = await startChild({ contractPath: vector.contractPath, ledgerPath, ledgerId, factsVariant: 'ok' })
+  const first = await startChild({ contractPath: vector.contractPath, ledgerPath, ledgerId, ledgerMode: 'create', factsVariant: 'ok' })
 
   const getPositive = await rawRequest(first.port, {
     target: vector.get.payload.target,
@@ -193,6 +201,18 @@ try {
 
   const getNoProof = await rawRequest(first.port, { target: vector.get.payload.target, headers: { Accept: 'application/json' } })
 
+  const getWrongAccept = await rawRequest(first.port, {
+    target: vector.get.payload.target,
+    headers: { Accept: 'text/plain', 'X-Board-Node-Proof': vector.get.proof },
+  })
+
+  const postNoContentType = await rawRequest(first.port, {
+    method: 'POST',
+    target: vector.post.payload.target,
+    headers: { Accept: 'application/json', 'X-Board-Node-Proof': vector.post.proof },
+    body: vector.post.body,
+  })
+
   const getBrokenSignature = await rawRequest(first.port, {
     target: vector.get.payload.target,
     headers: { Accept: 'application/json', 'X-Board-Node-Proof': tamperSegment(vector.get.proof, 2, (segment) => `${segment.slice(0, 10)}${segment[10] === 'A' ? 'B' : 'A'}${segment.slice(11)}`) },
@@ -214,7 +234,7 @@ try {
   await stopChild(first)
 
   // --- A normal restart reopens the same ledger and keeps denying ------------------------
-  const second = await startChild({ contractPath: vector.contractPath, ledgerPath, ledgerId, factsVariant: 'ok' })
+  const second = await startChild({ contractPath: vector.contractPath, ledgerPath, ledgerId, ledgerMode: 'open', factsVariant: 'ok' })
   const getReplayAfterRestart = await rawRequest(second.port, {
     target: vector.get.payload.target,
     headers: { Accept: 'application/json', 'X-Board-Node-Proof': vector.get.proof },
@@ -242,6 +262,8 @@ try {
       getContentType: getWrongContentType.json,
       postContentType: postWrongContentType.json,
       noProof: getNoProof.json,
+      wrongAccept: getWrongAccept.json,
+      postNoContentType: postNoContentType.json,
       brokenSignature: getBrokenSignature.json,
       reserialized: getReserialized.json,
       replay: getReplay.json,
@@ -280,6 +302,8 @@ try {
   check('Content-Type en GET vacío', [getWrongContentType.status, getWrongContentType.json?.code], [401, 'content_type_unexpected'])
   check('Content-Type distinto en POST', [postWrongContentType.status, postWrongContentType.json?.code], [401, 'content_type_mismatch'])
   check('sin sobre', [getNoProof.status, getNoProof.json?.code], [401, 'proof_absent'])
+  check('Accept distinto de application/json', [getWrongAccept.status, getWrongAccept.json?.code], [401, 'accept_mismatch'])
+  check('POST sin Content-Type', [postNoContentType.status, postNoContentType.json?.code], [401, 'content_type_mismatch'])
   check('firma alterada', [getBrokenSignature.status, getBrokenSignature.json?.code], [401, 'signature_invalid'])
   check('payload reserializado', [getReserialized.status, getReserialized.json?.code], [401, 'signature_invalid'])
   check('segunda recepción del ya consumido', [getReplay.status, getReplay.json?.code], [401, 'replay'])
@@ -338,13 +362,59 @@ try {
   })()
   check('miembro duplicado no se colapsa', duplicateMember, 'duplicate_member')
 
+  // --- Strict UTF-8 in the JSON segments: no replacement characters, no BOM strip --------
+  const proofWithPayloadBytes = (payloadBytes) =>
+    `${vector.get.proof.split('.')[0]}.${Buffer.from(payloadBytes).toString('base64url')}.${vector.get.signature}`
+  const getWithProof = (proof) => ({
+    ...requestFor('get'),
+    rawHeaders: ['Accept', 'application/json', 'X-Board-Node-Proof', proof],
+  })
+  const invalidUtf8 = verifyRequest({ request: getWithProof(proofWithPayloadBytes([0xff, 0xfe])), facts: buildFacts(vector, 'ok'), limits })
+  check('segmento payload no UTF-8', invalidUtf8.code, 'proof_malformed')
+  const bomPrefixed = verifyRequest({
+    request: getWithProof(proofWithPayloadBytes(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(vector.get.payloadLiteral, 'utf8')]))),
+    facts: buildFacts(vector, 'ok'),
+    limits,
+  })
+  check('segmento payload con BOM', bomPrefixed.code, 'proof_malformed')
+
+  // --- Routes are bank configuration: absent, empty or longer than the bank denies ------
+  const routesPath = join(ledgerDir, 'rutas.sqlite')
+  const routeLedger = createLedger({ path: routesPath, ledgerId: newLedgerId() })
+  const routeCases = {
+    'sin lista de rutas': [undefined, 'limits_absent'],
+    'rutas no es lista': [`GET ${vector.get.payload.target}`, 'limits_absent'],
+    'lista de rutas vacía': [[], 'limits_absent'],
+    'rutas que no son texto': [[null], 'limits_absent'],
+    'más de dos rutas': [[`GET ${vector.get.payload.target}`, `POST ${vector.post.payload.target}`, 'GET /api/board/otra'], 'routes_exceeded'],
+  }
+  const routeResults = {}
+  let routesOk = true
+  for (const [name, [routes, expected]] of Object.entries(routeCases)) {
+    const candidate = { ...limits }
+    delete candidate.routes
+    if (routes !== undefined) candidate.routes = routes
+    const direct = verifyRequest({ request: requestFor('get'), facts: buildFacts(vector, 'ok'), limits: candidate })
+    const accepted = acceptRequest({ request: requestFor('get'), facts: buildFacts(vector, 'ok'), limits: candidate, ledger: routeLedger })
+    routeResults[name] = { direct: direct.ok ? 'accepted' : direct.code, accepted: accepted.ok ? 'accepted' : accepted.code }
+    routesOk = checkTrue(`rutas: ${name}`, direct.ok === false && direct.code === expected && accepted.ok === false && accepted.code === expected) && routesOk
+  }
+  routeLedger.close()
+  const routesDatabase = new DatabaseSync(routesPath, { readOnly: true })
+  check('rutas: sin política de rutas no se consume', routesDatabase.prepare('SELECT count(*) AS total FROM consumed').get().total, 0)
+  routesDatabase.close()
+
   // --- Ledger: identity, availability, retention and what it does not keep -------------
   let identity = 'accepted'
   try { const foreign = openLedger({ path: ledgerPath, ledgerId: newLedgerId() }); foreign.close() } catch (error) { identity = error instanceof LedgerUnavailable ? error.code : String(error) }
   check('ledger con identidad ajena', identity, 'ledger_identity_mismatch')
 
+  let absent = 'accepted'
+  try { openLedger({ path: join(ledgerDir, 'no-such-directory', 'consumo.sqlite'), ledgerId }) } catch (error) { absent = error instanceof LedgerUnavailable ? error.code : String(error) }
+  check('archivo de ledger ausente', absent, 'ledger_absent')
+
   let unavailable = 'accepted'
-  try { openLedger({ path: join(ledgerDir, 'no-such-directory', 'consumo.sqlite'), ledgerId }) } catch (error) { unavailable = error instanceof LedgerUnavailable ? error.code : String(error) }
+  try { openLedger({ path: ledgerDir, ledgerId }) } catch (error) { unavailable = error instanceof LedgerUnavailable ? error.code : String(error) }
   check('ledger no disponible', unavailable, 'ledger_unavailable')
 
   let acceptWithoutLedger = 'accepted'
@@ -369,7 +439,75 @@ try {
   check('ledger: sin cuerpo del POST', [needleAbsent('ensayo ñ'), needleAbsent('"noSync":true')], [true, true])
   check('ledger: sin prueba ni clave', [needleAbsent(vector.get.proof), needleAbsent(vector.publicKeyHex)], [true, true])
 
+  // --- Initialization is explicit and exclusive; reopening never creates or repairs -----
+  const freshDir = await mkdtemp(join(tmpdir(), 'd2-ledger-nuevo-'))
+  temporaryDirs.push(freshDir)
+  const freshPath = join(freshDir, 'consumo.sqlite')
+  const freshId = newLedgerId()
+  let freshOk = 'failed'
+  try {
+    createLedger({ path: freshPath, ledgerId: freshId }).close()
+    openLedger({ path: freshPath, ledgerId: freshId }).close()
+    freshOk = 'reopened'
+  } catch (error) { freshOk = error instanceof LedgerUnavailable ? error.code : String(error) }
+  check('ledger: creación exclusiva y reapertura normal', freshOk, 'reopened')
+
+  let createExisting = 'created'
+  try { createLedger({ path: freshPath, ledgerId: newLedgerId() }).close() } catch (error) { createExisting = error instanceof LedgerUnavailable ? error.code : String(error) }
+  check('ledger: creación exclusiva rechaza archivo existente', createExisting, 'ledger_exists')
+
+  const missingPath = join(freshDir, 'no-existe.sqlite')
+  let missingOpen = 'accepted'
+  try { openLedger({ path: missingPath, ledgerId: freshId }).close() } catch (error) { missingOpen = error instanceof LedgerUnavailable ? error.code : String(error) }
+  check('ledger: apertura sin archivo deniega', missingOpen, 'ledger_absent')
+  check('ledger: apertura sin archivo no lo crea', await exists(missingPath), false)
+
+  const brokenPath = join(freshDir, 'sin-metadato.sqlite')
+  const brokenId = newLedgerId()
+  createLedger({ path: brokenPath, ledgerId: brokenId }).close()
+  const breaker = new DatabaseSync(brokenPath)
+  breaker.exec('DELETE FROM ledger_meta')
+  breaker.close()
+  let brokenOpen = 'accepted'
+  try { openLedger({ path: brokenPath, ledgerId: brokenId }).close() } catch (error) { brokenOpen = error instanceof LedgerUnavailable ? error.code : String(error) }
+  check('ledger: sin metadato de identidad deniega', brokenOpen, 'ledger_incomplete')
+  const brokenCheck = new DatabaseSync(brokenPath, { readOnly: true })
+  check('ledger: sin metadato no se recrea', brokenCheck.prepare('SELECT count(*) AS total FROM ledger_meta').get().total, 0)
+  brokenCheck.close()
+
+  const shapePath = join(freshDir, 'sin-tabla.sqlite')
+  const shapeId = newLedgerId()
+  createLedger({ path: shapePath, ledgerId: shapeId }).close()
+  const shaper = new DatabaseSync(shapePath)
+  shaper.exec('DROP TABLE consumed')
+  shaper.close()
+  let shapeOpen = 'accepted'
+  try { openLedger({ path: shapePath, ledgerId: shapeId }).close() } catch (error) { shapeOpen = error instanceof LedgerUnavailable ? error.code : String(error) }
+  check('ledger: forma incompleta deniega', shapeOpen, 'ledger_incomplete')
+  const shapeCheck = new DatabaseSync(shapePath, { readOnly: true })
+  check('ledger: forma incompleta no se recrea', shapeCheck.prepare("SELECT count(*) AS total FROM sqlite_master WHERE type = 'table' AND name = 'consumed'").get().total, 0)
+  shapeCheck.close()
+
+  // A restart without the expected ledger refuses to start: D2 is denied by absence.
+  let absentStart = 'started'
+  const absentPath = join(freshDir, 'nunca-escrito.sqlite')
+  try { await startChild({ contractPath: vector.contractPath, ledgerPath: absentPath, ledgerId: freshId, ledgerMode: 'open' }) }
+  catch (error) { absentStart = /ledger_absent/.test(error.message) ? 'ledger_absent' : error.message }
+  check('reinicio sin archivo: no arranca ni admite', absentStart, 'ledger_absent')
+  check('reinicio sin archivo: sigue ausente', await exists(absentPath), false)
+
+  let brokenStart = 'started'
+  try { await startChild({ contractPath: vector.contractPath, ledgerPath: brokenPath, ledgerId: brokenId, ledgerMode: 'open' }) }
+  catch (error) { brokenStart = /ledger_incomplete/.test(error.message) ? 'ledger_incomplete' : error.message }
+  check('reinicio sin metadato: no arranca ni admite', brokenStart, 'ledger_incomplete')
+  const brokenRecheck = new DatabaseSync(brokenPath, { readOnly: true })
+  check('reinicio sin metadato: sigue sin recrearse', brokenRecheck.prepare('SELECT count(*) AS total FROM ledger_meta').get().total, 0)
+  brokenRecheck.close()
+
+  report.hardening = { routes: routeResults, freshLedger: freshOk, createExisting }
+
   report.facts = factsResults
+  report.routes = routeResults
   report.checks = checks
   report.summary = {
     total: checks.length,
@@ -381,7 +519,7 @@ try {
   report.checks = checks
   report.summary = { total: checks.length, passed: checks.filter((entry) => entry.ok).length, failed: checks.filter((entry) => !entry.ok).length + 1 }
 } finally {
-  if (process.env.D2_KEEP_TEMP !== '1') await rm(ledgerDir, { recursive: true, force: true })
+  if (process.env.D2_KEEP_TEMP !== '1') for (const dir of temporaryDirs) await rm(dir, { recursive: true, force: true })
 }
 
 process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)

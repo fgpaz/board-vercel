@@ -16,11 +16,20 @@ export const PROOF_TYP = 'babel-board-d2+jws'
 export const PROOF_VERSION = 1
 export const DEFAULT_MAX_BODY_BYTES = 64 * 1024
 
+/** The one media type this minimum admits, exactly as written in the vector. */
+export const APPLICATION_JSON = 'application/json'
+
+/** The bank configures at most the two routes of the vector; a longer list is a mistake. */
+export const MAX_ROUTES = 2
+
 /** Headers that may ride along this minimum and never decide actor, profile or effect. */
 const TRANSPORT_HEADERS = new Set(['host', 'accept', 'content-type', 'content-length', 'connection', 'accept-encoding', 'user-agent'])
 
 /** Headers whose mere presence denies: they would change actor, profile, bearer or forwarding. */
 const FORBIDDEN_HEADER = /^(authorization|cookie|cf-access-jwt-assertion|x-board-|x-forwarded-|forwarded|proxy-authorization|x-real-ip|cf-connecting-ip|x-request-)/
+
+/** UTF-8 only: invalid sequences deny, and a BOM is kept so strict JSON rejects it. */
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 const PAYLOAD_MEMBERS = ['v', 'tenant', 'node', 'origin', 'aud', 'method', 'target', 'body_sha256', 'accept', 'content_type', 'profile', 'iat', 'nonce']
 const HEADER_MEMBERS = ['alg', 'typ', 'kid']
@@ -230,6 +239,11 @@ export function verifyRequest({ request, facts, limits = {} } = {}) {
   if (!isInteger(iatWindowSeconds) || iatWindowSeconds <= 0) return deny('limits_absent')
   if (!isInteger(clockSkewSeconds) || clockSkewSeconds < 0) return deny('limits_absent')
   if (!isInteger(maxBodyBytes) || maxBodyBytes < 0) return deny('limits_absent')
+  // Routes come from the bank's configuration, never from the request. No list, an empty
+  // list, a non-list or more routes than the bank serves denies before anything is consumed.
+  if (!Array.isArray(limits.routes) || limits.routes.length === 0 || !limits.routes.every(isNonEmptyString))
+    return deny('limits_absent')
+  if (limits.routes.length > MAX_ROUTES) return deny('routes_exceeded')
 
   const factsDenial = checkFacts(facts)
   if (factsDenial) return factsDenial
@@ -259,8 +273,9 @@ export function verifyRequest({ request, facts, limits = {} } = {}) {
   let protectedHeader
   let payload
   try {
-    protectedHeader = parseStrictJson(headerBytes.toString('utf8'))
-    payload = parseStrictJson(payloadBytes.toString('utf8'))
+    // Decode the literal segments as strict UTF-8; a BOM is not normalized away.
+    protectedHeader = parseStrictJson(STRICT_UTF8.decode(headerBytes))
+    payload = parseStrictJson(STRICT_UTF8.decode(payloadBytes))
   } catch {
     return deny('proof_malformed')
   }
@@ -288,18 +303,22 @@ export function verifyRequest({ request, facts, limits = {} } = {}) {
   if (payload.method !== method) return deny('method_mismatch')
   if (payload.target !== target) return deny('target_mismatch')
   // A proof that is valid for its own target still needs that target to be one we serve.
-  if (limits.routes) {
-    if (!Array.isArray(limits.routes)) return deny('limits_absent')
-    if (!limits.routes.includes(`${method} ${target}`)) return deny('route_not_admitted')
-  }
+  if (!limits.routes.includes(`${method} ${target}`)) return deny('route_not_admitted')
   if (typeof payload.body_sha256 !== 'string' || !HEX64.test(payload.body_sha256)) return deny('body_digest_invalid')
   if (payload.body_sha256 !== sha256Hex(body)) return deny('body_digest_mismatch')
 
-  if (payload.accept !== parsed.accept) return deny('accept_mismatch')
+  // Exact media types from the vector: one `application/json` Accept on both, absent
+  // Content-Type on GET and a single `application/json` on POST. Nothing is normalized.
+  if (parsed.accept !== APPLICATION_JSON || payload.accept !== APPLICATION_JSON) return deny('accept_mismatch')
   const contentType = parsed.contentType
   if (payload.content_type === null) {
     if (contentType !== null) return deny('content_type_unexpected')
   } else if (typeof payload.content_type !== 'string' || payload.content_type !== contentType) return deny('content_type_mismatch')
+  if (method === 'GET') {
+    if (contentType !== null) return deny('content_type_unexpected')
+  } else if (method === 'POST') {
+    if (contentType !== APPLICATION_JSON) return deny('content_type_mismatch')
+  } else return deny('route_not_admitted')
   if (payload.profile !== null) return deny('profile_not_authorized')
 
   if (!isInteger(payload.iat) || payload.iat > facts.now + clockSkewSeconds || facts.now - payload.iat > iatWindowSeconds)
