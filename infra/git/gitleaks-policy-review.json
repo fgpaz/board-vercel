@@ -1,0 +1,11 @@
+{
+  "schema": "ae-gitleaks-policy-review/v1",
+  "records": [
+    {
+      "commit": "a59e69ac759a69904e7db837577ff3c6ec3ff54e",
+      "path": ".gitleaks.toml",
+      "blob_sha256": "27630a96d6c55755cc37620f3933d5cab94b1eb78a726a32e11212972525d76e",
+      "approval_text": "#6184: «Agregalo en el mismo PR con el default L0 de ae-pre-push ... corré detect hasta que dé current y el guard en solo, y pushéá el PR». Default oficial ae-kernel 3651caa6bdee49832473e207a1150b0861545183:infra/git/gitleaks.default.toml."
+    }
+  ]
+}

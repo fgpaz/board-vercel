@@ -1,0 +1,45 @@
+{
+  "schema": "ae-pre-push-guard-projection/v1",
+  "source_repository": "fgpaz/claude-skills",
+  "source_commit": "d220154e33ac33b41115b18ba83da16fa88240fa",
+  "source_manifest_sha256": "728ef900451bafdc23152620b5bf6e2813dafad54e50a36e0943f3d04f3ba831",
+  "artifacts": {
+    "engine": {
+      "path": "infra/git/Invoke-PrePushGuard.ps1",
+      "sha256": "f84249df843a9f6bdaca6ea00f6f2d2a17625006410e615bf65b4611341254c2",
+      "accepted_sha256": [
+        "f84249df843a9f6bdaca6ea00f6f2d2a17625006410e615bf65b4611341254c2",
+        "5057f07e42d122d27c1996d9eb2e139ce8d3bb144ce937235a1c95622512e3fc"
+      ]
+    },
+    "guardv2": {
+      "path": "ae-pre-push/scripts/GuardV2.psm1",
+      "sha256": "307c3037525678c16239d9c0ed1c08cb86bf4bdd095e572727b28752a3d507e8",
+      "accepted_sha256": [
+        "307c3037525678c16239d9c0ed1c08cb86bf4bdd095e572727b28752a3d507e8",
+        "5ef0fb0aa811ee01684774294044317990bd716058b07a407b54575300670a9a"
+      ]
+    },
+    "delivery_contract_module": {
+      "path": "infra/git/KernelDeliveryContract.psm1",
+      "sha256": "ea9468a044aeb32a2ce386a7dd10cc92ce36211db7a34553458a5e4c58d2245a",
+      "accepted_sha256": [
+        "ea9468a044aeb32a2ce386a7dd10cc92ce36211db7a34553458a5e4c58d2245a",
+        "6e2938567a0245e5b0228934c7567afba4a818794246dd939697fa8afe7adaaa"
+      ]
+    }
+  },
+  "binding": {
+    "product": "board-vercel",
+    "repository": "board-vercel",
+    "mode": "pull_request",
+    "remote": "origin",
+    "base": "main",
+    "branch": "current",
+    "source_root": ".",
+    "source_product": "board-vercel",
+    "same_product_only": true,
+    "ae_sha256": "96b8fa1d51ab05fbba1e15e3dc331bc5018af157c503c5ef1c9fe42194d36f39",
+    "remote_identity": "github.com/fgpaz/board-vercel"
+  }
+}

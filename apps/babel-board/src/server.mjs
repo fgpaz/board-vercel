@@ -135,7 +135,9 @@ async function readJson(incoming) {
   }
 }
 
-const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgoing) => {
+// This boundary receives Node's unconsumed request and the configured public origin before
+// any local handler or URL normalization. It does not authenticate or alter the request.
+async function dispatch(incoming, outgoing, origin) {
   if (incoming.method === 'GET' && incoming.url === '/healthz') {
     outgoing.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
     outgoing.end('ok\n')
@@ -243,7 +245,7 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
       init.duplex = 'half'
     }
     const parsedTarget = new URL(incoming.url ?? '/', 'http://board.internal')
-    const target = new URL(`${parsedTarget.pathname}${parsedTarget.search}`, boardUrl.origin)
+    const target = new URL(`${parsedTarget.pathname}${parsedTarget.search}`, origin)
     const request = new Request(target, init)
     const response = target.pathname === '/inspect' || target.pathname.startsWith('/inspect/')
       ? await inspectorContext.run(request, () => inspect(request))
@@ -268,8 +270,9 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, async (incoming, outgo
       outgoing.end('{"error":"internal_error"}\n')
     } else outgoing.destroy()
   }
-})
+}
 
+const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) => dispatch(incoming, outgoing, boardUrl.origin))
 server.listen(port, '0.0.0.0')
 
 let closing = false
