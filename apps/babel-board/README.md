@@ -103,6 +103,6 @@ Files on messages in shared channels (`c/...`) are removed once received, so the
 
 ## Dokploy
 
-Use `compose.yaml` with repository root as the build context. The Board service has one replica and the named persistent `board-data` volume. Attach the new subdomain to port 3000 in Dokploy and put Cloudflare Access in front of it. Do not alter the Go Board service or its data.
+`compose.yaml` selects the Board image by an immutable digest in this deployment's registry (`127.0.0.1:5000/babel-board/board@sha256:…`); a push to `main` makes Dokploy deploy that file, so it pulls the artifact and builds nothing. `Dockerfile` stays for a staged build outside the manifest (repository root as context). The Board service has one replica and the named persistent `board-data` volume. Attach the new subdomain to port 3000 in Dokploy and put Cloudflare Access in front of it. Do not alter the Go Board service or its data.
 
 <!-- deploy: push a main dispara Dokploy (01/12) -->

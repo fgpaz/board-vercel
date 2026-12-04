@@ -1,19 +1,18 @@
-# Runs an already built, already published Board image by its immutable digest, instead of
-# building. Compose merges this over `compose.yaml`: the service name, the environment binding
-# references, the published port, the healthcheck, the restart policy and the external
-# `board-data` volume all stay the base file's.
+# Runs a Board image by its immutable digest, for selecting another artifact than the one
+# `compose.yaml` pins — the previous release during an authorized recovery, or a candidate
+# before its digest is pinned there. Compose merges this over `compose.yaml`: the service name,
+# the environment binding references, the published port, the healthcheck, the restart policy
+# and the external `board-data` volume all stay the base file's.
 #
-# Operator-run only, and inactive in the deployment: nothing loads this file by itself, and
-# Dokploy's own compose manifest is unchanged. See `ROLLBACK.md`.
+# Operator-run only, and inactive in the deployment: nothing loads this file by itself, the
+# release manifest `compose.yaml` keeps its own pinned image, and Dokploy's automatic
+# deployment is unchanged. See `ROLLBACK.md`.
 #
-#   BOARD_IMAGE must be a full OCI digest reference in this deployment's registry:
+#   BOARD_IMAGE must be a full OCI digest reference in this deployment's registry, and the base
+#   file has no `build` any more, so nothing here can rebuild:
 #     127.0.0.1:5000/babel-board/board@sha256:<64 lowercase hex>
 #   A tag, a default, `latest`, or a Docker image ID is not accepted, and this file fails
 #   without it. The operator validates the shape before running Compose; see `ROLLBACK.md`.
-#
-# `!reset` removes the base file's `build`, so this file can never rebuild. It needs Compose
-# 2.24.4 or newer; an older Compose refuses to parse it rather than silently building.
 services:
   board:
-    build: !reset null
     image: ${BOARD_IMAGE:?set BOARD_IMAGE to 127.0.0.1:5000/babel-board/board@sha256:<64 hex>}
