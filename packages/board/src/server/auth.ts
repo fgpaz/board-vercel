@@ -464,6 +464,13 @@ export function createAuthority(options: {
   project: () => Promise<{ id: string | null; teamId: string | null }>
   /** The grants the board keeps, as they are now. Null where it keeps none: there, people may do everything. */
   grants?: (() => Promise<readonly StoredGrant[]>) | null
+  /**
+   * What a principal's access is on top of what its grants give, before its own scope narrows it: a
+   * projection the deployment applies, like a copy of another system's memberships. Absent, access
+   * is the grants' alone. It decides at the same boundary as the grants, so every read, write, feed
+   * and `explain` sees it, and a deployment's own code (`FULL_ACCESS`) keeps what it has.
+   */
+  finalAccess?: (principal: Known, access: Access) => Promise<Access>
 }) {
   /** What `grantAccess` decides `principal` from: the grants of `snapshot`, when given, or as they are now. Null facts for one no grant names. */
   async function factsFor(principal: Known, facts: TokenFacts | null, team: string | null, snapshot?: readonly StoredGrant[]): Promise<{ grants: readonly StoredGrant[]; facts: GrantFacts<StoredGrant> | null }> {
@@ -532,16 +539,24 @@ export function createAuthority(options: {
   }
 
   /**
+   * What decides a principal, and what it may do before its scope narrows it: the grants' answer,
+   * with `finalAccess`'s on top. A 401 or 403 when it may do nothing.
+   */
+  async function effective(principal: Known, snapshot?: readonly StoredGrant[]): Promise<{ resolved: Resolved; access: Access }> {
+    const resolved = await resolve(principal, snapshot)
+    const granted = 'fixed' in resolved ? resolved.fixed : decidedBy(resolved.facts)
+    const access = options.finalAccess ? await options.finalAccess(principal, granted) : granted
+    return { resolved, access }
+  }
+
+  /**
    * What a principal may do now, narrowed by its scope, or under `snapshot`, grants as a write is
    * about to change them. A 401 or 403 when it may do nothing.
    */
   async function grant(principal: Known, snapshot?: readonly StoredGrant[]): Promise<Access> {
-    const resolved = await resolve(principal, snapshot)
+    const { access } = await effective(principal, snapshot)
     const scope = principal.scope === undefined ? undefined : parseCan(principal.scope)
-    if ('fixed' in resolved) return scope === undefined ? resolved.fixed : resolved.fixed.narrow(scope)
-    const decided = grantAccess({ ...resolved.facts, ...(scope !== undefined ? { can: scope } : {}) })
-    if (!decided) throw forbidden("this token can't use this board")
-    return decided.caller
+    return scope === undefined ? access : access.narrow(scope)
   }
 
   /** What a stored principal (a schedule's creator, a watcher's registrant) may do now: null once nothing. */
@@ -555,7 +570,14 @@ export function createAuthority(options: {
     }
   }
 
-  return { grant, accessNow, resolve }
+  return { grant, accessNow, resolve, effective }
+}
+
+/** What `grantAccess` gives the facts it admits: the caller's own access. A 403 when nothing does. */
+function decidedBy(facts: GrantFacts<StoredGrant>): Access {
+  const decided = grantAccess(facts)
+  if (!decided) throw forbidden("this token can't use this board")
+  return decided.caller
 }
 
 /**

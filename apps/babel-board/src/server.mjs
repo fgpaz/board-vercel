@@ -13,6 +13,7 @@ import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
 import { boardInbox, startDigest } from './inbox.mjs'
+import { projectProjection } from './project-projection.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
@@ -35,7 +36,18 @@ const receipts = attachmentReceipts({ dataDir })
 const notices = sensitiveNotices({ people })
 // Each person's inbox: immediate entries as messages arrive, and the digest on this process's timer.
 const inbox = boardInbox({ people, boardUrl: boardUrl.origin })
-const app = board({ backend, authenticate: access, url: boardUrl.origin, watch: { ...receipts.watch, ...notices.watch, ...inbox.watch } })
+// Caverna's project copy, off by default: with it off, nothing reads its store and no request changes.
+// Turned on, it only adds `project/<slug>/` to the Access a person resolves, and a deployment with no
+// copy keeps that family as closed as it is now. No route applies a snapshot yet (an activation gate).
+const cavernaMode = (process.env.BOARD_CAVERNA ?? 'off').trim().toLowerCase()
+if (cavernaMode !== 'off' && cavernaMode !== 'on') throw new TypeError('BOARD_CAVERNA is off or on')
+const projection = cavernaMode === 'off' ? null : projectProjection({
+  dir: dataDir,
+  tenant: process.env.BOARD_CAVERNA_TENANT ?? '',
+  leaseMs: Number(process.env.BOARD_CAVERNA_LEASE_MS),
+  known: (userId) => people.has(userId),
+})
+const app = board({ backend, authenticate: access, url: boardUrl.origin, ...(projection ? { finalAccess: projection.finalAccess } : {}), watch: { ...receipts.watch, ...notices.watch, ...inbox.watch } })
 receipts.start(app)
 // This deployment is one long-running container (compose.yaml, one replica): a timer here is the
 // server-side schedule. Each person's effective `board.inbox` decides when their digest sends.
