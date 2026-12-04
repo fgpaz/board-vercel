@@ -1,9 +1,5 @@
 # AGENTS.md — board-vercel Agentic Engineering Policy
 
-## Memory front
-
-Follow `canon/AE-HARNESS-ORCHESTRATION.md` «El frente»: the exact second-line `tema:` of the brief is the mi-memo front. The executor starts once with `mi-memo arrancar --frente <tema>`, then runs ae-context; each commit/push adds an `anotar` pointer of at most 280 B; terminal work uses `cerrar` with final work/next action and optional candidates. The brief is the child's initial state; the coordinator never writes its memory. This supersedes legacy launcher-written work-ficha wording below. Pi owns native compaction and retains tema/brief/result pointers; mi-pi-ventana is retired.
-
 ## Checkout ownership
 
 One writer per repo, short branch in the normal checkout; a second job waits or joins. Parallelism is between repos. Each step ends with commit and push. Agents never create worktrees: only the launcher creates and registers an exception in botsd. Only the botsd reaper deletes registered worktrees. For unregistered worktrees and branch refs, see **Durable completion authority**. Lane briefs use the kernel's `canon/AE-BRIEF-TEMPLATE.md` without hand-copied rules.

@@ -40,6 +40,12 @@ export type PolicyOptions = {
    * environment, may do everything, and anyone else what the board's grants give.
    */
   authenticate?: Authenticate
+  /**
+   * What a principal's access is on top of what its grants give, before its own scope narrows it: a
+   * projection the deployment applies. Absent, the grants decide alone. It applies at the same
+   * boundary requests use, so `explain` answers what a request gets.
+   */
+  finalAccess?: (principal: Known, access: Access) => Promise<Access>
 }
 
 /** What a build of board finds in its environment for a board's policy: Node's verifies OIDC tokens and reads the board's Vercel project. */
@@ -91,7 +97,7 @@ export function createPolicy(options: PolicyOptions, keeps: boolean, serving: ((
 
   // What callers may do: requests, and stored principals. A board whose verifier is the built-in one
   // alone takes no host's principals.
-  const authority = createAuthority({ project, hosts: options.authenticate !== undefined && !verifiesTokens(options.authenticate), grants })
+  const authority = createAuthority({ project, hosts: options.authenticate !== undefined && !verifiesTokens(options.authenticate), grants, finalAccess: options.finalAccess })
   /** One for every request, so a verifier keeps what it built: its issuers change only when grants name new ones. */
   const context: { project: AuthenticateContext['project']; issuers: readonly string[] } = { project, issuers: [] }
 
@@ -166,19 +172,23 @@ export function createPolicy(options: PolicyOptions, keeps: boolean, serving: ((
    * nothing lets in.
    */
   async function explain(principal: Known, channel: string): Promise<Decided> {
-    let resolved: Awaited<ReturnType<typeof authority.resolve>>
+    let found: Awaited<ReturnType<typeof authority.effective>>
     try {
-      resolved = await authority.resolve(principal)
+      found = await authority.effective(principal)
     } catch (error) {
       const status = (error as { status?: number }).status
       if (status === 401 || status === 403) return { pattern: null, over: [], level: null, grants: [], permissions: [] }
       throw error
     }
+    const { resolved, access } = found
     const scope = principal.scope === undefined ? null : compileAccess(parseCan(principal.scope))
     const allowed = (permissions: readonly Permission[]) => (scope ? permissions.filter((permission) => scope.can(permission, channel)) : [...permissions])
-    if ('fixed' in resolved) return { pattern: null, over: [], level: null, grants: [], permissions: allowed(PERMISSIONS.filter((permission) => resolved.fixed.can(permission, channel))) }
-    const { pattern, over, level, grants, permissions } = explainGrants(resolved.facts, channel)
-    return { pattern, over, level, grants, permissions: allowed(permissions) }
+    // What it may do at `channel` comes from the same access a request gets, `finalAccess` included,
+    // so explaining never disagrees with deciding. Which grants won is the grants' account of it.
+    const permissions = allowed(PERMISSIONS.filter((permission) => access.can(permission, channel)))
+    if ('fixed' in resolved) return { pattern: null, over: [], level: null, grants: [], permissions }
+    const { pattern, over, level, grants } = explainGrants(resolved.facts, channel)
+    return { pattern, over, level, grants, permissions }
   }
 
   return {

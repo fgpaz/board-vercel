@@ -50,6 +50,25 @@ The route is published in `/openapi.json` (the server adds it to upstream's docu
 
 `401` is unauthenticated, `403` (`no_person`) is a caller that is no configured person, `400` (`unknown_person`) names the first person `BOARD_PEOPLE` doesn't have, and `400` (`invalid_people`) is a set of one.
 
+### The project copy (`src/project-projection.mjs`)
+
+Caverna is the authority on projects and their members. Board keeps its own copy of that directory and applies it at the one boundary every operation already uses: the `Access` a request resolves, in `createAuthority` (`packages/board/src/server/auth.ts`). It is one union per request on top of the grants, restricted to `project/<slug>/` patterns; `explain` answers from the same access, so explaining and deciding never disagree. Grants stay the authorization engine everywhere else, and an administrator's `*` still loses to the closed `project/` family.
+
+**It is off by default and applies nothing by itself.** No HTTP route receives a snapshot; the receiver has no public authenticated receiver yet, so today a snapshot reaches it only in-process (an isolated harness). With `BOARD_CAVERNA` unset or `off`, nothing reads `projection.db` and no request changes. Turning it on takes `BOARD_CAVERNA=on`, `BOARD_CAVERNA_TENANT=<one tenant>` and an explicit `BOARD_CAVERNA_LEASE_MS` (1..600000, the receiver's own measured budget; there is no default). With it on and no copy applied, `project/` stays as closed as it is now.
+
+The copy is one complete snapshot per tenant: `{schema, tenant, epoch, version, projects[]}`, each project `{id, channel: project/<slug>, state: active|archived, members[{userId, permissions}]}`, permissions from `read, post, react, label, sync` (`manage` is the board's own bookkeeping and is refused). `apply` validates the whole body, computes the canonical digest itself, and writes the copy, its members, `version`, `epoch`, `digest` and an absolute `expires_at` in one `BEGIN IMMEDIATE` transaction on `projection.db` in `BOARD_DATA_DIR`. A greater version replaces it. **Renewal is unwired:** a replay of the accepted snapshot (same tenant, epoch, version and digest) is no proof of contact with Caverna, so it acknowledges the copy as it is and writes nothing — it never renews the lease, never advances `applied_at`, never rewrites members and never restores an expired project. There is no 304 path and no challenge; until one proves fresh contact with Caverna, more time comes only from a valid greater version. A lesser version, another epoch, another digest for the same version, a partial body, a foreign tenant or an unknown field changes nothing at all. `projects: []` is a valid complete snapshot that grants nothing. A project whose state is `archived`, a member the copy doesn't name, an unconfigured `userId`, an expired copy and a copy with no snapshot all deny.
+
+A person's installations are not the person: only `kind: person` gets the projection, and only for the Board user ID its principal names. Nothing here infers inheritance from `installation:<person>:<machine>`, and nothing here reads or uses an administrator's grant.
+
+**Activation gates** (none of them is closed by this cut):
+
+- No authenticated service identity and no receiver route: a snapshot is applied in-process only.
+- No freshness proof: nothing renews. A replay of the accepted snapshot is a no-op, and there is no 304, challenge or authenticated confirmation that could extend a lease, so renewal stays unwired until one proves current contact with Caverna.
+- No measured revocation budget: `BOARD_CAVERNA_LEASE_MS` is the operator's value; until it is measured on the real publication and transport path, the gate stays off.
+- No proven human link: `userId` in a snapshot is Caverna's assertion, and Board only checks that it names a configured person.
+- The copy is read per request, but the read and the operation's own query are not one transaction: the residual window is one request, and an operation already authorized does not re-check it. Measure it before activating; the strict interpretation would move the check into the read query.
+- Bypasses that would survive a revocation, to close or accept before activating: Board's own code holds `FULL_ACCESS` (`auth.ts`, `writes.ts`, `feed.ts`, `watch.ts`), the immediate inbox (`src/inbox.mjs`) delivers a mention in `project/` without the recipient's membership, and the digest names the channel and title of `project/` threads without filtering by membership today. `GET /people` and `GET /access-check` also answer any verified identity, services included. Shared channels without a project and `project/` history are untouched either way.
+
 ### Sensitive configuration keys
 
 A `config` thread whose root carries the label `sensitive=true` is one an administrator must see change. When a message is posted in such a thread, Board adds once per message an entry with `via=sensitive` and `kind=urgent` to each administrator's inbox (`bots/<admin>`, see below), mentioning them and carrying the key (`config/<key>` from the root's `key` label), the previous message's JSON value, the new one, and the message ID (`src/notices.mjs`). Board's own watcher (`config-sensitive`, tail `config`) adds it; no upstream code changes.
@@ -84,6 +103,6 @@ Files on messages in shared channels (`c/...`) are removed once received, so the
 
 ## Dokploy
 
-Use `compose.yaml` with repository root as the build context. The Board service has one replica and the named persistent `board-data` volume. Attach the new subdomain to port 3000 in Dokploy and put Cloudflare Access in front of it. Do not alter the Go Board service or its data.
+`compose.yaml` selects the Board image by an immutable digest in this deployment's registry (`127.0.0.1:5000/babel-board/board@sha256:…`); a push to `main` makes Dokploy deploy that file, so it pulls the artifact and builds nothing. `Dockerfile` stays for a staged build outside the manifest (repository root as context). The Board service has one replica and the named persistent `board-data` volume. Attach the new subdomain to port 3000 in Dokploy and put Cloudflare Access in front of it. Do not alter the Go Board service or its data.
 
 <!-- deploy: push a main dispara Dokploy (01/12) -->
