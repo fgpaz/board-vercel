@@ -195,10 +195,12 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
   `)
 
   /**
-   * Applies one complete snapshot. A greater version replaces the copy and its members; the same
-   * version with the same content renews the lease; a lesser version, an unexpected epoch, a
-   * different content for the same version or a body that doesn't pass `readSnapshot` changes
-   * nothing at all. Every write is one transaction: the copy never holds half a snapshot.
+   * Applies one complete snapshot. A greater version replaces the copy and its members; a lesser
+   * version, an unexpected epoch, a different content for the same version or a body that doesn't
+   * pass `readSnapshot` changes nothing at all. A replay of the accepted snapshot (same tenant,
+   * epoch, version and digest) is no proof of contact with Caverna: it acknowledges the copy as it
+   * is and changes nothing, so it never renews the lease nor restores an expired project. Every
+   * write is one transaction: the copy never holds half a snapshot.
    */
   function apply(body) {
     const snapshot = readSnapshot(body, tenant)
@@ -213,8 +215,13 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
         if (stored.epoch !== snapshot.epoch)
           throw new ProjectionError(409, 'epoch_mismatch', 'the body is another epoch of this tenant: new epochs are an authorized reinitialization, not a version')
         if (snapshot.version < stored.version) throw new ProjectionError(409, 'stale_version', `the copy already has version ${stored.version}`)
-        if (snapshot.version === stored.version && digest !== stored.digest)
-          throw new ProjectionError(409, 'conflict', `version ${stored.version} is already applied with another content`)
+        if (snapshot.version === stored.version) {
+          if (digest !== stored.digest) throw new ProjectionError(409, 'conflict', `version ${stored.version} is already applied with another content`)
+          // Already applied: nothing to write. Renewal needs fresh proof from Caverna, which no
+          // replay carries, so an expired copy stays expired.
+          db.exec('COMMIT')
+          return status()
+        }
       }
       deleteMembers.run(tenant)
       for (const project of snapshot.projects)
