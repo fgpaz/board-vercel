@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { link, mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Attachment, ATTACHMENT_BYTES_MAX, DIRECT_UPLOAD_BYTES_MAX, type Attachment as AttachmentType } from '../contract/schemas.ts'
 import { badRequest, HttpError, notFound } from './errors.ts'
@@ -23,6 +23,13 @@ export type BlobStore = {
   uploadUrl?(key: string, options: { contentType: string; maxBytes: number; expiresAt: Date }): Promise<{ url: string; headers: Record<string, string> }>
   /** The size of what's under the key, or null when there's nothing: how the board checks a direct upload landed. */
   head?(key: string): Promise<{ size: number } | null>
+  /**
+   * Takes a direct upload's bytes as they arrive, without holding them: a disk needs no signed URL
+   * of its own, so `uploadUrl` points back at this board and the store writes the body here. It
+   * refuses a token it didn't sign, a time past `expiresAt`, a count other than `maxBytes`, and a
+   * key that's already there.
+   */
+  receive?(key: string, body: ReadableStream<Uint8Array>, options: { token: string; contentType: string; maxBytes: number; expiresAt: string }): Promise<{ size: number }>
 }
 
 /** Files in memory, for tests: forgets everything when the process ends. */
@@ -34,10 +41,46 @@ export function memoryBlob(): BlobStore {
   }
 }
 
-/** Files on disk, under `dir`: a local board's, next to its database. */
-export function fsBlob(dir: string): BlobStore {
+/** The key a local direct upload signs: its token, kept beside the files and never in a request. */
+const uploadKeyFile = (dir: string) => join(dir, '.direct-upload-key')
+
+/** The bytes a direct upload URL carries its token under: `sha256` of the key, its size, and when it stops. */
+const signed = (key: string, maxBytes: number, expiresAt: string) => `${key}\n${maxBytes}\n${expiresAt}`
+
+/**
+ * Files on disk, under `dir`: a local board's, next to its database. With `publicUrl`, it also takes
+ * direct uploads up to 100 MB: the URL it hands out points back at the board's own ingress, which
+ * streams a request's body here, and a token it signed says which key, size and deadline.
+ */
+export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobStore {
   const path = (key: string) => join(dir, ...key.split('/'))
-  return {
+  const base = options.publicUrl?.replace(/\/+$/, '') ?? null
+  let secret: Promise<Buffer> | null = null
+
+  /** The key that signs a direct upload's token: 256 random bits, once per store, readable only by the board. */
+  const signingKey = () =>
+    (secret ??= (async () => {
+      const file = uploadKeyFile(dir)
+      try {
+        return await readFile(file)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      const created = randomBytes(32)
+      try {
+        await writeFile(file, created, { flag: 'wx', mode: 0o600 })
+        return created
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        return await readFile(file)
+      }
+    })())
+
+  const tokenFor = async (key: string, maxBytes: number, expiresAt: string) =>
+    createHmac('sha256', await signingKey()).update(signed(key, maxBytes, expiresAt)).digest('base64url')
+
+  const store: BlobStore = {
     async put(key, data, contentType) {
       await mkdir(dirname(path(key)), { recursive: true })
       await writeFile(path(key), data)
@@ -50,6 +93,68 @@ export function fsBlob(dir: string): BlobStore {
       } catch {
         return null
       }
+    },
+  }
+  if (!base) return store
+
+  return {
+    ...store,
+    async uploadUrl(key, { maxBytes, expiresAt }) {
+      const expires = expiresAt.toISOString()
+      const token = await tokenFor(key, maxBytes, expires)
+      const id = key.slice(key.lastIndexOf('/') + 1)
+      return { url: `${base}/attachments/uploads/${encodeURIComponent(id)}/bytes?token=${encodeURIComponent(token)}`, headers: {} }
+    },
+    async head(key) {
+      try {
+        const found = await stat(path(key))
+        return { size: found.size }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw error
+      }
+    },
+    async receive(key, body, { token, contentType, maxBytes, expiresAt }) {
+      const expected = await tokenFor(key, maxBytes, expiresAt)
+      const given = Buffer.from(token)
+      const want = Buffer.from(expected)
+      if (given.length !== want.length || !timingSafeEqual(given, want)) throw new HttpError(403, 'bad_upload_token', 'this upload URL is not the one the board signed')
+      if (Date.parse(expiresAt) <= Date.now()) throw new HttpError(410, 'upload_expired', 'this upload URL expired: start the upload again')
+      const target = path(key)
+      await mkdir(dirname(target), { recursive: true })
+      const temporary = `${target}.${randomBytes(6).toString('hex')}.part`
+      const handle = await open(temporary, 'wx', 0o600)
+      let size = 0
+      try {
+        const reader = body.getReader()
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          size += value.byteLength
+          if (size > maxBytes) {
+            await reader.cancel().catch(() => {})
+            throw new HttpError(413, 'too_large', `this upload is ${maxBytes} bytes at most`)
+          }
+          await handle.write(value)
+        }
+      } catch (error) {
+        await handle.close().catch(() => {})
+        await rm(temporary, { force: true })
+        throw error
+      }
+      await handle.close()
+      try {
+        if (size !== maxBytes) throw badRequest(`the upload sent ${size} bytes, but its start said ${maxBytes}`, 'size_mismatch')
+        // A link never replaces a file: a finished upload, or another writer, keeps its bytes.
+        await link(temporary, target)
+      } catch (error) {
+        await rm(temporary, { force: true })
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new HttpError(409, 'upload_exists', 'this upload already has its bytes')
+        throw error
+      }
+      await rm(temporary, { force: true })
+      await writeFile(`${target}.type`, contentType)
+      return { size }
     },
   }
 }
@@ -141,6 +246,12 @@ const DIRECT_UPLOAD_TTL_MS = 30 * 60 * 1000
 
 type Ticket = { id: string; name: string; type: string; size: number; uploadedBy: string; expiresAt: string }
 
+/** The record `startUpload` left for a direct upload, or null when there is none. */
+async function readTicket(blob: BlobStore, id: string): Promise<Ticket | null> {
+  const found = Attachment.shape.id.safeParse(id).success ? await blob.get(ticketKey(id)) : null
+  return found ? (JSON.parse(new TextDecoder().decode(await bytes(found.data))) as Ticket) : null
+}
+
 const noDirectUploads = () =>
   new HttpError(501, 'no_direct_uploads', `this board's blob store can't take direct uploads, so files are at most ${ATTACHMENT_BYTES_MAX / 1024 / 1024} MB`)
 
@@ -178,8 +289,7 @@ export async function startUpload(
  */
 export async function finishUpload(blob: BlobStore | null, id: string, caller: { id: string }): Promise<AttachmentType> {
   if (!blob) throw noBlob()
-  const found = Attachment.shape.id.safeParse(id).success ? await blob.get(ticketKey(id)) : null
-  const ticket = found ? (JSON.parse(new TextDecoder().decode(await bytes(found.data))) as Ticket) : null
+  const ticket = await readTicket(blob, id)
   if (!ticket || !ownUpload(ticket, caller)) throw notFound(`no upload: ${id}`, 'upload_not_found')
   if (!blob.head) throw noDirectUploads()
   const stored = await blob.head(dataKey(id))
@@ -196,4 +306,28 @@ export async function finishUpload(blob: BlobStore | null, id: string, caller: {
     return Attachment.parse(JSON.parse(new TextDecoder().decode(await bytes(done.data))))
   }
   return attachment
+}
+
+/** The path a direct upload's bytes arrive at, on the board itself when the store is a disk. */
+const uploadBytesPath = /\/attachments\/uploads\/([A-Za-z0-9_-]{22})\/bytes$/
+
+/**
+ * Takes a direct upload's bytes on the board's own ingress, for a store that signs a URL back to it:
+ * the ticket says which file, its size and deadline, and the store's `receive` checks the token and
+ * writes the body straight to disk. It answers the bytes' size, once they're the ones its start said.
+ */
+export async function receiveDirectUpload(blob: BlobStore | null, request: Request): Promise<{ size: number }> {
+  if (!blob) throw noBlob()
+  const url = new URL(request.url)
+  const id = url.pathname.match(uploadBytesPath)?.[1]
+  const token = url.searchParams.get('token') ?? ''
+  if (!id || !token) throw notFound('no upload at this URL', 'upload_not_found')
+  const ticket = await readTicket(blob, id)
+  if (!ticket) throw notFound(`no upload: ${id}`, 'upload_not_found')
+  if (Date.parse(ticket.expiresAt) <= Date.now()) throw new HttpError(410, 'upload_expired', `the upload for ${id} expired: start it again`)
+  if (!blob.receive) throw noDirectUploads()
+  const declared = request.headers.get('content-length')
+  if (declared !== null && Number(declared) !== ticket.size) throw badRequest(`this upload is ${ticket.size} bytes, and the request says ${declared}`, 'size_mismatch')
+  if (!request.body) throw badRequest("the PUT carries the file's bytes")
+  return blob.receive(dataKey(id), request.body, { token, contentType: ticket.type, maxBytes: ticket.size, expiresAt: ticket.expiresAt })
 }

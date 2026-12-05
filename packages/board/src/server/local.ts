@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { a2 } from './a2.ts'
 import type { Backend, BoardBinding, Caller, ProtocolMethods, Trust } from './backend.ts'
-import { fsBlob, memoryBlob } from './blob.ts'
-import { HttpError } from './errors.ts'
+import { fsBlob, memoryBlob, receiveDirectUpload } from './blob.ts'
+import { HttpError, json, toErrorResponse } from './errors.ts'
 import { METHODS } from './routing.ts'
 import { localScheduler, type LocalScheduler } from '../scheduler/local.ts'
 import type { BoardStore } from '../store/types.ts'
@@ -19,12 +19,24 @@ export type LocalOptions = {
   dir?: string
   /** Keeps the board in memory, attachments too, for tests: nothing is written, and it's gone with the process. */
   memory?: boolean
+  /**
+   * The board's own public origin, when it has one: its attachments then take direct uploads, on a
+   * URL it signs that points back at `uploadBytes` below, up to 100 MB. Without one, a file that
+   * doesn't fit in a request keeps the store's 4 MB limit.
+   */
+  publicUrl?: string
 }
 
 /** A board kept in this process. `close()` closes its file, once nothing uses it. */
 export type LocalBackend = Backend & {
   /** Stops its timers and closes the board's file. What was still to send doesn't, as after a restart. */
   close(): Promise<void>
+  /**
+   * Takes a direct upload's bytes on the board's own ingress (a `PUT` to the URL `uploadStart`
+   * answered), streaming them to disk without holding them. A board with an in-memory store, or
+   * no `publicUrl`, answers 501 `no_direct_uploads`.
+   */
+  uploadBytes(request: Request): Promise<Response>
 }
 
 /** A board's name that is its own file's: lowercase letters, digits, `_`, and `-`, and no device name Windows keeps. */
@@ -65,7 +77,7 @@ function unwritable(error: unknown): string {
 export function local(options: LocalOptions = {}): LocalBackend {
   const dir = resolve(options.dir ?? '.board')
   let binding: BoardBinding | null = null
-  let opening: Promise<{ backend: ReturnType<typeof a2>; store: BoardStore; scheduler: LocalScheduler }> | null = null
+  let opening: Promise<{ backend: ReturnType<typeof a2>; store: BoardStore; scheduler: LocalScheduler; blob: ReturnType<typeof fsBlob> }> | null = null
 
   /** The board, opened on its first use: binding does no I/O. One that didn't open is tried again on the next call. */
   function open() {
@@ -87,9 +99,10 @@ export function local(options: LocalOptions = {}): LocalBackend {
         }
       }
       const scheduler = localScheduler()
-      const backend = a2({ store, scheduler, blob: options.memory ? memoryBlob() : fsBlob(join(dir, file)) })
+      const blob = options.memory ? memoryBlob() : fsBlob(join(dir, file), { ...(options.publicUrl ? { publicUrl: options.publicUrl } : {}) })
+      const backend = a2({ store, scheduler, blob })
       backend.bind(bound)
-      return { backend, store, scheduler }
+      return { backend, store, scheduler, blob }
     })()
     opening.catch(() => (opening = null))
     return opening
@@ -110,6 +123,14 @@ export function local(options: LocalOptions = {}): LocalBackend {
     bind(given: BoardBinding) {
       if (binding) throw new Error('local: this backend already serves a board: create one local() per board()')
       binding = given
+    },
+    async uploadBytes(request) {
+      const opened = await open()
+      try {
+        return json(await receiveDirectUpload(opened.blob, request), 201)
+      } catch (error) {
+        return toErrorResponse(error)
+      }
     },
     async close() {
       const opened = opening

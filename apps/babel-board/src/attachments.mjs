@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 // author has them, they go. Received means the recipient's principal downloads one through the API
 // (`GET /attachments/:id`, what an agent does), or reacts `check` to its message (✅ and ✔️ both are
 // `check` on the board; ✓ isn't a board emoji). A file nobody received in BOARD_ATTACHMENT_MAX_AGE_DAYS
-// (7 by default) goes too, and a `kind=request` reply asks its author to send it again.
+// (30 by default, each new file from the day this runs) going forward goes too, and a `kind=request` reply asks its author to send it again.
 // The board keeps no "delete this file" operation, so this removes the bytes from local()'s store and
 // labels the message `received=<name>` (or `expired=<name>`; several names separated by commas). The
 // message still lists the file; fetching it answers 410 with `recibido: <name>` or `vencido: <name>`.
@@ -20,7 +20,7 @@ const GONE = { received: 'recibido', expired: 'vencido' }
 const names = (value) => (value ? value.split(',').filter(Boolean) : [])
 
 const maxAgeDays = (text) => {
-  if (text === undefined || text.trim() === '') return 7
+  if (text === undefined || text.trim() === '') return 30
   const days = Number(text)
   if (!Number.isFinite(days) || days <= 0) throw new TypeError('BOARD_ATTACHMENT_MAX_AGE_DAYS must be a positive number of days')
   return days

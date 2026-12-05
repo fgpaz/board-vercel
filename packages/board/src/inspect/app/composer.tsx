@@ -1,6 +1,6 @@
 import { Clock, CloudOff, FileText, ListTodo, Paperclip, Tag, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX } from '../../contract/schemas.ts'
+import { DIRECT_UPLOAD_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX } from '../../contract/schemas.ts'
 import type { ScheduleTiming } from '../../server/index.default.ts'
 import { toast } from './chrome.ts'
 import { profilesOf, type State } from './store.ts'
@@ -87,8 +87,10 @@ export function Composer(props: {
   /** Adds files from the picker, a paste or a drop, up to what a message can carry. */
   const attach = (added: File[]) => {
     const fitting = added.filter((file) => {
-      if (file.size <= ATTACHMENT_BYTES_MAX) return true
-      toast(`${file.name} is over ${ATTACHMENT_BYTES_MAX / 1024 / 1024} MB`)
+      // Bigger than one request, a file goes straight to the board's store; a board without direct
+      // uploads answers that with its own 4 MB limit when it sends.
+      if (file.size <= DIRECT_UPLOAD_BYTES_MAX) return true
+      toast(`${file.name} is over ${DIRECT_UPLOAD_BYTES_MAX / 1024 / 1024} MB`)
       return false
     })
     setFiles((current) => {
