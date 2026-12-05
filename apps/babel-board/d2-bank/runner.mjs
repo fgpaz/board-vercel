@@ -17,11 +17,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readVector } from './fixture.mjs'
-import { buildFacts, limitsFor, FIXTURE } from './facts.mjs'
-import { acceptRequest } from '../../src/d2/accept.mjs'
-import { LedgerUnavailable, createLedger, newLedgerId, openLedger } from '../../src/d2/ledger.mjs'
-import { parseStrictJson, verifyRequest } from '../../src/d2/verify.mjs'
+import { readVector } from '../test/d2/fixture.mjs'
+import { buildFacts, limitsFor, FIXTURE } from '../test/d2/facts.mjs'
+import { acceptRequest } from '../src/d2/accept.mjs'
+import { LedgerUnavailable, createLedger, newLedgerId, openLedger } from '../src/d2/ledger.mjs'
+import { parseStrictJson, verifyRequest } from '../src/d2/verify.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const childPath = join(here, 'server-child.mjs')

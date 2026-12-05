@@ -8,11 +8,11 @@
 // recreate anything. If the ledger is missing, foreign or incomplete, the bank refuses to
 // start and D2 denies by absence.
 import { createServer } from 'node:http'
-import { readVector } from './fixture.mjs'
-import { buildFacts, limitsFor } from './facts.mjs'
-import { acceptRequest } from '../../src/d2/accept.mjs'
-import { LedgerUnavailable, createLedger, openLedger } from '../../src/d2/ledger.mjs'
-import { collectRequest } from '../../src/d2/verify.mjs'
+import { readVector } from '../test/d2/fixture.mjs'
+import { buildFacts, limitsFor } from '../test/d2/facts.mjs'
+import { acceptRequest } from '../src/d2/accept.mjs'
+import { LedgerUnavailable, createLedger, openLedger } from '../src/d2/ledger.mjs'
+import { collectRequest } from '../src/d2/verify.mjs'
 
 const config = JSON.parse(process.argv[2])
 const vector = readVector(config.contractPath)
