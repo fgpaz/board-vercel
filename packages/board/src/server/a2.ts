@@ -20,7 +20,7 @@ import { authenticates, type Granted } from './auth.ts'
 import { viaOf } from './actors.ts'
 import { SYNC, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods, type SelfCaller, type Trust } from './backend.ts'
 import { BoardError } from '../client/client.ts'
-import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
+import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, receiveDirectUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
 import { badRequest, duplicateId, forbidden, HttpError, notFound, textTooLong, toErrorResponse } from './errors.ts'
 import { eventView, foldEvent, indexOf, lastFeed, loadBefore, OWN_CODE, pollFeed, readableFilter, ref, toMessageFilter, verifiedRecord, view, viewedBy, viewLinkedIds, viaOfRecord } from './feed.ts'
 import { createReads, tablesConsumer } from './reads.ts'
@@ -749,14 +749,20 @@ function build(options: A2Options, binding: BoardBinding) {
       const max = ownSync(caller) ? IMPORT_BYTES_MAX : ATTACHMENT_BYTES_MAX
       return { attachment: await writeUpload(blob, { data, name, type, uploadedBy: principal.id }, max) }
     },
-    async uploadStart(caller, { name, type, size }) {
+    async uploadStart(caller, { name, type, size, sha256 }) {
       const { principal } = (await identityOf(caller))
       if (!principal.access.anywhere('post') && !principal.access.anywhere('sync')) throw forbidden("this token can't post anywhere, so it can't upload")
-      return startUpload(blob, { name: name ?? null, type: type ?? null, size, uploadedBy: principal.id })
+      return startUpload(blob, { name: name ?? null, type: type ?? null, size, ...(sha256 !== undefined ? { sha256 } : {}), uploadedBy: principal.id })
     },
     async uploadFinish(caller, { id }) {
       const { principal } = (await identityOf(caller))
       return { attachment: await finishUpload(blob, id, principal) }
+    },
+    // The bytes of a direct upload, as the same caller its start and finish name, through the same
+    // policy: a ticket that isn't the caller's own is not here, so no one writes another's file.
+    async uploadBytes(caller, { id, body, contentLength }) {
+      const { principal } = (await identityOf(caller))
+      return receiveDirectUpload(blob, principal, { id, body, contentLength })
     },
     async attachment(caller, { id }) {
       const { principal } = (await identityOf(caller))

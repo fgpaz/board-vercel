@@ -242,33 +242,6 @@ async function dispatch(incoming, outgoing, origin) {
     return
   }
 
-  // A direct upload's bytes come straight to the board: the URL `POST /attachments/uploads` signed
-  // names this path, and the store writes the body to disk as it arrives. The ticket's token says
-  // who may finish it and its size, so no request to the JSON API carries the file.
-  const directUpload = /^\/attachments\/uploads\/[A-Za-z0-9_-]{22}\/bytes(?:\?.*)?$/.test(incoming.url ?? '')
-  if (incoming.method === 'PUT' && directUpload) {
-    try {
-      const headers = new Headers()
-      for (const [name, value] of Object.entries(incoming.headers)) if (typeof value === 'string') headers.set(name, value)
-      const request = new Request(new URL(incoming.url ?? '/', origin), {
-        method: 'PUT',
-        headers,
-        body: Readable.toWeb(incoming),
-        duplex: 'half',
-      })
-      const response = await backend.uploadBytes(request)
-      outgoing.writeHead(response.status, Object.fromEntries(response.headers))
-      if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
-      else outgoing.end()
-    } catch {
-      if (!outgoing.headersSent) {
-        outgoing.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        outgoing.end('{"error":{"code":"internal_error","message":"internal error"}}\n')
-      } else outgoing.destroy()
-    }
-    return
-  }
-
   const controller = new AbortController()
   outgoing.once('close', () => controller.abort(new Error('client disconnected')))
   try {

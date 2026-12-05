@@ -256,11 +256,11 @@ download(id: string, opts?: { signal?: AbortSignal }): Promise<Response>
 `upload` stores one file and returns `{ id, name, type, size }`, as the board
 recorded them. Up to 4 MB goes in one request. A bigger file, up to 100 MB,
 goes straight to the board's storage as a
-[direct upload](./03-http.md#direct-uploads), on a board that can take one
-(Vercel's board can); elsewhere, `local()` included, it fails with 501
-`no_direct_uploads`. The type comes from `type`, the `Blob`, or the name's
-extension. `download` returns the board's `Response`: the bytes, with the
-file's `content-type`. A board that keeps no files fails both, and a post that
+[direct upload](./03-http.md#direct-uploads), on a board that can take one:
+Vercel's board, or a `local()` board given its `publicUrl`, which takes the
+bytes itself. Elsewhere it fails with 501 `no_direct_uploads`. The type comes
+from `type`, the `Blob`, or the name's extension. `download` returns the
+board's `Response`: the bytes, with the file's `content-type`. A board that keeps no files fails both, and a post that
 carries files, with 501 `no_files`.
 
 ```ts

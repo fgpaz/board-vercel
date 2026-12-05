@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { a2 } from './a2.ts'
 import type { Backend, BoardBinding, Caller, ProtocolMethods, Trust } from './backend.ts'
-import { fsBlob, memoryBlob, receiveDirectUpload } from './blob.ts'
-import { HttpError, json, toErrorResponse } from './errors.ts'
+import { fsBlob, memoryBlob } from './blob.ts'
+import { HttpError } from './errors.ts'
 import { METHODS } from './routing.ts'
 import { localScheduler, type LocalScheduler } from '../scheduler/local.ts'
 import type { BoardStore } from '../store/types.ts'
@@ -20,9 +20,10 @@ export type LocalOptions = {
   /** Keeps the board in memory, attachments too, for tests: nothing is written, and it's gone with the process. */
   memory?: boolean
   /**
-   * The board's own public origin, when it has one: its attachments then take direct uploads, on a
-   * URL it signs that points back at `uploadBytes` below, up to 100 MB. Without one, a file that
-   * doesn't fit in a request keeps the store's 4 MB limit.
+   * The board's own public origin, when it has one: its attachments then take direct uploads, up
+   * to 100 MB, at a URL back on the board (`PUT /attachments/uploads/:id/bytes`), which verifies
+   * the caller as every route does. Without one, a file that doesn't fit in a request keeps the
+   * store's 4 MB limit.
    */
   publicUrl?: string
 }
@@ -31,12 +32,6 @@ export type LocalOptions = {
 export type LocalBackend = Backend & {
   /** Stops its timers and closes the board's file. What was still to send doesn't, as after a restart. */
   close(): Promise<void>
-  /**
-   * Takes a direct upload's bytes on the board's own ingress (a `PUT` to the URL `uploadStart`
-   * answered), streaming them to disk without holding them. A board with an in-memory store, or
-   * no `publicUrl`, answers 501 `no_direct_uploads`.
-   */
-  uploadBytes(request: Request): Promise<Response>
 }
 
 /** A board's name that is its own file's: lowercase letters, digits, `_`, and `-`, and no device name Windows keeps. */
@@ -100,6 +95,9 @@ export function local(options: LocalOptions = {}): LocalBackend {
       }
       const scheduler = localScheduler()
       const blob = options.memory ? memoryBlob() : fsBlob(join(dir, file), { ...(options.publicUrl ? { publicUrl: options.publicUrl } : {}) })
+      // What a crash left: partial bodies, writer's locks, and expired tickets' unconfirmed bytes.
+      // It runs before the board serves its first request, so no writer of this process is live yet.
+      if (blob.sweep) await blob.sweep().catch(() => undefined)
       const backend = a2({ store, scheduler, blob })
       backend.bind(bound)
       return { backend, store, scheduler, blob }
@@ -123,14 +121,6 @@ export function local(options: LocalOptions = {}): LocalBackend {
     bind(given: BoardBinding) {
       if (binding) throw new Error('local: this backend already serves a board: create one local() per board()')
       binding = given
-    },
-    async uploadBytes(request) {
-      const opened = await open()
-      try {
-        return json(await receiveDirectUpload(opened.blob, request), 201)
-      } catch (error) {
-        return toErrorResponse(error)
-      }
     },
     async close() {
       const opened = opening

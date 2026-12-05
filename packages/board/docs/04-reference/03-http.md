@@ -398,8 +398,10 @@ curl -X POST "$BOARD_URL/attachments/uploads" \
   -d '{"name":"demo.mp4","type":"video/mp4","size":11429478}'
 # → { "id": "…", "url": "https://…", "headers": { … }, "expiresAt": "…" }
 
-# 2. PUT the bytes to `url` with `headers` and the same content-type. No token for the board.
-curl -X PUT "$URL" -H 'content-type: video/mp4' -H "x-…: …" --data-binary @demo.mp4
+# 2. PUT the bytes to `url` with `headers` and the same content-type. On a local
+# board the URL is the board's own, so send its credentials, as any request does.
+curl -X PUT "$URL" -H 'content-type: video/mp4' -H "authorization: Bearer $BOARD_TOKEN" \
+  --data-binary @demo.mp4
 
 # 3. Finish it: the board checks what landed and records the attachment.
 curl -X POST "$BOARD_URL/attachments/uploads/$ID" \
@@ -407,17 +409,29 @@ curl -X POST "$BOARD_URL/attachments/uploads/$ID" \
 # → 201 { "attachment": { "id": "…", "name": "demo.mp4", "type": "video/mp4", "size": 11429478 } }
 ```
 
-- **The URL is the storage's,** signed for one file: that key, at most `size`
-  bytes, no overwriting, until `expiresAt`. The start may also send `sha256`,
-  the bytes' SHA-256 in base64, for a store that signs the URL for it:
-  Vercel's board needs it, and the handle sends it.
+- **The ticket is the capability.** The URL names one file and dies at
+  `expiresAt`. On a local board the URL is the board's own
+  (`PUT /attachments/uploads/:id/bytes`), so the request passes the same
+  authentication and the same access as `POST` and `finish`: only the caller
+  who started the ticket may write, and a ticket that isn't theirs answers 404
+  `upload_not_found`. On Vercel's board the URL is its storage's, signed for
+  that key, and the board's token never goes to it.
+- **The store enforces the ticket while it writes:** at most `size` bytes, no
+  overwriting, no second writer (`409 upload_in_progress`), the deadline holds
+  while the body streams, and when the start sent `sha256` the bytes must hash
+  to it (`400 checksum_mismatch`). Publication is atomic: a reader sees the
+  whole file and its type, or nothing.
+- **A crash is cleaned on the next start:** partial bodies, writer's locks, and
+  the unconfirmed bytes of expired tickets go; a finished attachment and its
+  history stay. It never removes a file a message carries.
 - **Finishing checks the storage.** It answers 409 `not_uploaded` before the
   bytes are there, and 400 `size_mismatch` when they aren't the size the
   start said. Only the uploader can finish an upload, and finishing it again
   answers the same attachment. Until it's finished, the ID names nothing a
   post can carry.
-- **It needs a backend that signs URLs,** as Vercel's board does. Elsewhere,
-  `local()` included, starting one answers 501 `no_direct_uploads`.
+- **It needs a store that can take the bytes.** Vercel's board signs a URL to
+  its storage; `local()` takes them itself, at its own `publicUrl`, up to
+  100 MB. A board with neither answers 501 `no_direct_uploads`.
 
 See [Messages](../01-board/04-messages.md).
 
@@ -879,7 +893,9 @@ When the board knows what fixes it, the error carries a `hint` too, as
 | 400 | `invalid_schema` | a schema's definition the board won't keep: a root that isn't an object, a keyword it doesn't take, or one too big. The message names it |
 | 400 | `invalid_schema_id` | `GET /schemas/:id` with an ID that isn't `name@version` |
 | 400 | `too_many_schemas` | a 501st schema version |
-| 400 | `size_mismatch` | finishing a direct upload whose bytes in the store aren't the size its start said |
+| 400 | `size_mismatch` | a direct upload whose body isn't the size its start said, at the `PUT` or when finishing |
+| 400 | `checksum_mismatch` | a direct upload whose bytes aren't the `sha256` its start asked for |
+| 400 | `bad_upload_ticket` | a direct upload ticket without a deadline the store can keep |
 | 400 | `platform_error`, `invalid_target`, `unsupported` | a source read the platform failed, of a target it can't read, or on a platform that reads nothing on demand |
 | 401 | `unauthorized` | a missing, malformed, or expired token, an unknown issuer, or the wrong audience |
 | 403 | `forbidden` | a caller no grant lets in (the `hint` is the grant to create), a write its access doesn't allow where it can read (the message names the permission and channel), an edit or delete by someone else, someone else's schedule without `manage`, or a source read without `manage` in every channel, or the inbox without `sync` in every channel, or a code for anyone but a person, or watchers or sync's records for a caller narrowed with `x-board-can` |
@@ -910,6 +926,8 @@ When the board knows what fixes it, the error carries a `hint` too, as
 | 409 | `not_synced` | an imported reply from a platform thread its board thread isn't synced with |
 | 409 | `sync_key_taken` | a registration with a sync entry whose key the board's own sync has |
 | 409 | `not_uploaded` | finishing a direct upload before its bytes are in the store |
+| 409 | `upload_in_progress` | a second `PUT` of a direct upload while another request is writing it |
+| 409 | `upload_exists` | a `PUT` of a direct upload whose bytes were already published |
 | 409 | `stale_lease` | an ack whose lease ran out: the match or inbox event was pulled again |
 | 413 | `too_large` | an upload over 4 MB, or a direct upload over 100 MB |
 | 422 | `attachment_type_mismatch` | on Vercel's board, an upload whose bytes aren't the image or video type its name says, like a JPEG named `.png` |
@@ -921,7 +939,7 @@ When the board knows what fixes it, the error carries a `hint` too, as
 | 501 | `no_tasks` | a task route on a board that keeps no tasks |
 | 501 | `no_files` | an upload, a download, or a write that carries files, on a board that keeps no files |
 | 501 | `no_schemas` | a schema route on a board that keeps no schemas |
-| 501 | `no_direct_uploads` | a direct upload on a board that can't sign upload URLs, `local()` among them |
+| 501 | `no_direct_uploads` | a direct upload on a board whose store can't take one: no `publicUrl` on `local()`, or a store that signs no URL |
 | 501 | `not_supported` | on Vercel's board, what its API doesn't keep: for now files on a scheduled message, a post's `sync` targets, and [threads found](#listing-threads) by `by` or `from`, or read across channels |
 | 501 | `no_verifier` | a request to a board on board's default build, outside Node, with no `authenticate` |
 | 501 | `no_wake_by_path` | a `path` in `POST /watchers` on a board that wakes only a `url`: `` this board wakes a url, not a path: register `url` instead `` |

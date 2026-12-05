@@ -1,4 +1,4 @@
-import { rm, stat } from 'node:fs/promises'
+import { readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 // author has them, they go. Received means the recipient's principal downloads one through the API
 // (`GET /attachments/:id`, what an agent does), or reacts `check` to its message (✅ and ✔️ both are
 // `check` on the board; ✓ isn't a board emoji). A file nobody received in BOARD_ATTACHMENT_MAX_AGE_DAYS
-// (30 by default, each new file from the day this runs) going forward goes too, and a `kind=request` reply asks its author to send it again.
+// (7 by default) goes too, and a `kind=request` reply asks its author to send it again. A direct
+// upload, the 4-100 MB path, keeps BOARD_DIRECT_ATTACHMENT_MAX_AGE_DAYS (30 by default): its bytes
+// are the ones the new rule names, so files that were already there keep the rule they had.
 // The board keeps no "delete this file" operation, so this removes the bytes from local()'s store and
 // labels the message `received=<name>` (or `expired=<name>`; several names separated by commas). The
 // message still lists the file; fetching it answers 410 with `recibido: <name>` or `vencido: <name>`.
@@ -19,12 +21,15 @@ const DOWNLOAD = /^\/attachments\/([A-Za-z0-9_-]{22})$/
 const GONE = { received: 'recibido', expired: 'vencido' }
 const names = (value) => (value ? value.split(',').filter(Boolean) : [])
 
-const maxAgeDays = (text) => {
-  if (text === undefined || text.trim() === '') return 30
-  const days = Number(text)
-  if (!Number.isFinite(days) || days <= 0) throw new TypeError('BOARD_ATTACHMENT_MAX_AGE_DAYS must be a positive number of days')
-  return days
+const days = (text, fallback, name) => {
+  if (text === undefined || text.trim() === '') return fallback
+  const value = Number(text)
+  if (!Number.isFinite(value) || value <= 0) throw new TypeError(`${name} must be a positive number of days`)
+  return value
 }
+
+const maxAgeDays = (text) => days(text, 7, 'BOARD_ATTACHMENT_MAX_AGE_DAYS')
+const directMaxAgeDays = (text) => days(text, 30, 'BOARD_DIRECT_ATTACHMENT_MAX_AGE_DAYS')
 
 /** `@ada`, or `@[ada@acme.com]` for a handle a plain mention can't spell. */
 const mention = (handle) => (/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)?$/i.test(handle) ? `@${handle}` : `@[${handle}]`)
@@ -42,7 +47,11 @@ function mentioned(text) {
  * The receipts of shared files. `watch` goes to board({ watch }); `start(app)` runs the hourly sweep;
  * `served(request, status, app)` is called once a response has been sent whole.
  */
-export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BOARD_ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60 * 1000 }) {
+export function attachmentReceipts({
+  dataDir,
+  maxAge = maxAgeDays(process.env.BOARD_ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60 * 1000,
+  directMaxAge = directMaxAgeDays(process.env.BOARD_DIRECT_ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60 * 1000,
+}) {
   const dbFile = join(dataDir, 'local.db')
   const filesDir = join(dataDir, 'local', 'board', 'attachments')
   const log = (text) => process.stderr.write(`[board] attachments: ${text}\n`)
@@ -66,6 +75,15 @@ export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BO
     } catch (error) {
       if (error?.code === 'ENOENT') return false
       throw error
+    }
+  }
+
+  /** Whether the file came through a direct upload: only those keep the newer, longer rule. */
+  const direct = async (id) => {
+    try {
+      return JSON.parse(await readFile(join(filesDir, `${id}.json`), 'utf8'))?.direct === true
+    } catch {
+      return false
     }
   }
 
@@ -180,16 +198,24 @@ export function attachmentReceipts({ dataDir, maxAge = maxAgeDays(process.env.BO
     }
     let rows
     try {
-      rows = db.prepare(`select data from board_messages m where m.deleted = 0 and m.channel like 'c/%' and m.created_at < ?
-        and exists (select 1 from board_terms t where t.message_id = m.id and t.term = '^')`).all(now - maxAge)
+      // The wider window: a direct upload keeps 30 days, so its message is read until then; the
+      // per-file check below keeps an older file on the rule it had.
+      const horizon = Math.max(maxAge, directMaxAge)
+      rows = db.prepare(`select data, created_at from board_messages m where m.deleted = 0 and m.channel like 'c/%' and m.created_at < ?
+        and exists (select 1 from board_terms t where t.message_id = m.id and t.term = '^')`).all(now - horizon)
     } finally {
       db.close()
     }
     let removed = 0
-    for (const { data } of rows) {
+    for (const { data, created_at: createdAt } of rows) {
       const message = JSON.parse(data)
       const pending = []
-      for (const file of message.attachments) if (await stored(file.id)) pending.push(file)
+      for (const file of message.attachments) {
+        if (!(await stored(file.id))) continue
+        const kept = (await direct(file.id)) ? directMaxAge : maxAge
+        if (now - Number(createdAt) < kept) continue
+        pending.push(file)
+      }
       if (!pending.length) continue
       const [view] = await app.actors({ id: [message.by.actor] }).catch(() => [])
       const author = view?.handle ?? message.by.actor
