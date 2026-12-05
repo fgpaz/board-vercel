@@ -435,7 +435,9 @@ curl -X POST "$BOARD_URL/attachments/uploads/$ID" \
   post can carry.
 - **It needs a store that can take the bytes.** Vercel's board signs a URL to
   its storage; `local()` takes them itself, at its own `publicUrl`, up to
-  100 MB. A board with neither answers 501 `no_direct_uploads`.
+  100 MB (104857600 bytes). Starting an upload above that limit answers 400
+  `invalid_request` from schema validation. A board with neither answers 501
+  `no_direct_uploads`.
 
 See [Messages](../01-board/04-messages.md).
 
@@ -933,7 +935,7 @@ When the board knows what fixes it, the error carries a `hint` too, as
 | 409 | `upload_in_progress` | a second `PUT` of a direct upload while another request is writing it |
 | 409 | `upload_exists` | a `PUT` of a direct upload whose bytes were already published |
 | 409 | `stale_lease` | an ack whose lease ran out: the match or inbox event was pulled again |
-| 413 | `too_large` | an upload over 4 MB, or a direct upload over 100 MB |
+| 413 | `too_large` | an upload over 4 MB, or direct upload bytes over the ticket's limit |
 | 422 | `attachment_type_mismatch` | on Vercel's board, an upload whose bytes aren't the image or video type its name says, like a JPEG named `.png` |
 | 429 | `ratelimited` | the platform rate-limited a source read |
 | 429 | `rate_limited`, … | on Vercel's board, its API rate-limited the caller, after four retries: `Retry-After` says how many seconds to wait, and the message what the limit is |

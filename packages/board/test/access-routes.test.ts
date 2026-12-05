@@ -13,7 +13,7 @@ type Fixture = {
   secret: { root: number; reply: number; schedule: number; file: string; task: number }
   open: { root: number; schedule: number; task: number }
 }
-type Call = { method: 'GET' | 'POST'; path: string; body?: unknown; status: number; check?: (body: any) => void }
+type Call = { method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown; status: number; check?: (body: any) => void }
 type Walk = 'public' | ((fixture: Fixture) => Call[])
 
 const SLACK_USER = { id: 'slack:user:U1', handle: 'eve', name: 'Eve', avatar: null, isBot: false }

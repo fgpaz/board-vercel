@@ -797,8 +797,8 @@ export function createBoardClient(options: ClientOptions) {
         const bytes = input.data instanceof Blob ? await input.data.arrayBuffer() : input.data
         const sha256 = btoa(String.fromCharCode(...(await digest(bytes))))
         const ticket = await call<{ id: string; url: string; headers: Record<string, string> }>('POST', '/attachments/uploads', { body: { name: input.name, type, size, sha256 } }).catch((error: unknown) => {
-          // A board from before direct uploads has no such route, or keeps its files where it can't sign one.
-          if (error instanceof BoardError && ((error.status === 404 && error.code === 'not_found') || error.code === 'no_direct_uploads'))
+          // A board from before direct uploads has no such route.
+          if (error instanceof BoardError && error.status === 404 && error.code === 'not_found')
             throw new BoardError('too_large', `This board takes files of at most ${ATTACHMENT_BYTES_MAX / 1024 / 1024} MB.`, 413)
           throw error
         })
