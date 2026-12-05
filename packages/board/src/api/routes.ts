@@ -1317,6 +1317,8 @@ export const routes = {
   uploadStart: { method: 'POST', path: '/attachments/uploads', body: UploadStartBody },
   /** After the `PUT`: the board checks what landed in the store and records the attachment. */
   uploadFinish: { method: 'POST', path: '/attachments/uploads/:id' },
+  /** The bytes themselves, `PUT` to a local store's ticket: the same caller its start and finish verify, and only its owner writes. */
+  uploadBytes: { method: 'PUT', path: '/attachments/uploads/:id/bytes' },
   openapi: { method: 'GET', path: '/openapi.json' },
   /** Watchers registered by boards on `http()`: every one to `manage` everywhere, the caller's own to anyone else. */
   watchers: { method: 'GET', path: '/watchers' },

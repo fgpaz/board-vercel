@@ -15,10 +15,10 @@ Before deployment, capture the current Dokploy revision and confirm the schedule
 
 | What | Value |
 |---|---|
-| Build source | `d37d2e8f8bfca7cd7877b43d5c62b20145f2ba1e` — the commit the candidate image was built from |
-| Release config | The commit in `main` that writes the digest below into `compose.yaml`; record its SHA when it is integrated |
-| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:abfe3fbf261b468565623768630d1ac497e63765c5c3c82778ff532277de3e5f` |
-| Previous image | `127.0.0.1:5000/babel-board/board@sha256:fc2a535f1225df119c44c80cce228d2f213bb724f0437dd76bc9b5664c1d4c39`, built from `cfa22f641618fba9ca08552158d36c6d34000ff2` |
+| Build source | `741132dd6c73f03061fa2cf17f802a179e1ee2a3` — commit desde el que se construyó la imagen |
+| Release config | Commit de `main` que fija el digest en `compose.yaml` |
+| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:42ea2051ddd885c5627d78df299d32d387c47a66029d9c1c145c702b90b41f34` |
+| Previous image | `127.0.0.1:5000/babel-board/board@sha256:abfe3fbf261b468565623768630d1ac497e63765c5c3c82778ff532277de3e5f`, construida desde `d37d2e8f8bfca7cd7877b43d5c62b20145f2ba1e` |
 
 Never write a digest no read produced: it comes from the publish step (`@sha256:` printed by the push) or an immutable read of the same reference, never from a tag, a default, `latest` or a local Docker image ID. A proposal or an earlier note is not proof of the immutable digest.
 
@@ -29,7 +29,7 @@ Change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the prev
 ```yaml
 services:
   board:
-    image: 127.0.0.1:5000/babel-board/board@sha256:fc2a535f1225df119c44c80cce228d2f213bb724f0437dd76bc9b5664c1d4c39
+    image: 127.0.0.1:5000/babel-board/board@sha256:abfe3fbf261b468565623768630d1ac497e63765c5c3c82778ff532277de3e5f
 ```
 
 This is the only lane confirmed for this deployment. A push to `main` composes this exact file, so the same Compose project, its `dokploy.*` deployment labels, the checkpoint Dokploy keeps and the external `babel-board-node-data` volume all stay as they are; nothing builds, no tag is involved and no parallel service appears. One writer: no other push, manual deploy or container change while it runs. Record the previous digest before the change and the new one after it; both stay in the registry by digest.

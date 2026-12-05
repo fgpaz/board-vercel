@@ -179,6 +179,15 @@ export type Protocol = {
   uploadStart: { input: Input<typeof UploadStartBody>; output: UploadTicket }
   /** The attachment, once the bytes are in the store: 409 `not_uploaded` before. Finishing one twice answers the same. */
   uploadFinish: { input: Id; output: { attachment: Attachment } }
+  /**
+   * A direct upload's bytes, `PUT` to the URL its ticket named. The board verifies the caller as
+   * every other route does, and only the caller who started the ticket may write it: a local
+   * store writes the body straight to disk.
+   */
+  uploadBytes: {
+    input: { id: string; body: ReadableStream<Uint8Array> | null; contentLength: string | null }
+    output: { size: number }
+  }
   watchers: { input: Nothing; output: { watchers: RegistrationView[] } }
   register: { input: Input<typeof RegisterBody>; output: RegistrationView }
   matches: { input: Input<typeof MatchesQuery>; output: { matches: MatchView[] } }

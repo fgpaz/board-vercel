@@ -29,7 +29,7 @@ const boardUrl = new URL(publicUrl)
 if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || boardUrl.pathname !== '/' || boardUrl.search || boardUrl.hash)
   throw new TypeError('BOARD_URL must be the public https origin of the Board')
 
-const backend = local({ dir: dataDir })
+const backend = local({ dir: dataDir, publicUrl: boardUrl.origin })
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const receipts = attachmentReceipts({ dataDir })
 // A sensitive `config` key tells its administrators at once; every other watcher keeps its own channel.

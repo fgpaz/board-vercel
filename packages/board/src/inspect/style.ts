@@ -5,36 +5,39 @@
  */
 export const CSS = `
 :root {
-  --bg: #fafafa;
-  --bright: #040404;
-  --dim: #303030;
-  --muted: #646464;
+  /* Executor's semantic tokens (executor/design.md: colors, light values; dark inline there):
+     background, foreground, muted-foreground, border, secondary, accent, primary, primary-foreground,
+     destructive. Hierarchy stays in tone and hairlines; red is only destructive. */
+  --bg: #ffffff;
+  --bright: #111111;
+  --dim: #111111;
+  --muted: #666666;
   --faint: #909090;
-  --hairline: #d9d9d9;
-  --shade: #f0f0f0;
-  --shade-hover: #e3e3e3;
+  --hairline: #eaeaea;
+  --shade: #fafafa;
+  --shade-hover: #f5f5f5;
   /* The accent is the ink itself: black, and white in the dark. */
-  --accent: #040404;
-  --accent-transparent: rgba(4, 4, 4, 0.14);
-  --label: #fafafa;
-  --red: #c70000;
+  --accent: #0a0a0a;
+  --accent-transparent: rgba(10, 10, 10, 0.14);
+  --label: #ffffff;
+  --red: #b4261a;
   --mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #040404;
-    --bright: #fafafa;
-    --dim: #dedede;
-    --muted: #909090;
+    --bg: #0a0a0a;
+    --bright: #ededed;
+    --dim: #ededed;
+    --muted: #9a9a9a;
     --faint: #646464;
-    --hairline: #252525;
-    --shade: #161616;
-    --shade-hover: #1b1b1b;
-    --accent: #fafafa;
+    --hairline: #1f1f1f;
+    --shade: #141414;
+    --shade-hover: #1a1a1a;
+    --accent: #ffffff;
     --accent-transparent: rgba(250, 250, 250, 0.22);
-    --label: #040404;
-    --red: #ff7b72;
+    --label: #0a0a0a;
+    --red: #e0726a;
   }
 }
 * { box-sizing: border-box; }

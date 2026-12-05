@@ -79,7 +79,7 @@ import type { WatcherContext } from './watcher.ts'
 import { VERSION } from '../version.ts'
 
 /** The methods whose answer is something new. */
-const CREATED = new Set<Method>(['post', 'schedule', 'createTask', 'createTasks', 'upload', 'uploadFinish'])
+const CREATED = new Set<Method>(['post', 'schedule', 'createTask', 'createTasks', 'upload', 'uploadFinish', 'uploadBytes'])
 
 /**
  * Refuses a label write under `board.`: those keys are the board's own, which only its task writes
@@ -233,6 +233,9 @@ async function inputOf(name: Method, request: Request, url: URL, params: Record<
       }
       return { data: await readCapped(request, ATTACHMENT_BYTES_MAX), name, type: request.headers.get('content-type') }
     }
+    case 'uploadBytes':
+      // The body is the file, as it streams: the ticket says how many bytes and how long.
+      return { id, body: request.body, contentLength: request.headers.get('content-length') }
     case 'uploadStart':
       return UploadStartBody.parse(await body())
     case 'syncImport':

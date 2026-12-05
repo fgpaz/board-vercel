@@ -361,6 +361,15 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   })
 }
 
+/** Whether a signed URL points at the board itself: a local store's does, a hosted blob store's doesn't. */
+function sameOrigin(url: string, base: string): boolean {
+  try {
+    return new URL(url).origin === new URL(base).origin
+  } catch {
+    return false
+  }
+}
+
 export function createBoardClient(options: ClientOptions) {
   const base = options.url.replace(/\/+$/, '')
   // Browsers reject a bare `fetch` detached from `window` ("Illegal invocation").
@@ -793,8 +802,15 @@ export function createBoardClient(options: ClientOptions) {
             throw new BoardError('too_large', `This board takes files of at most ${ATTACHMENT_BYTES_MAX / 1024 / 1024} MB.`, 413)
           throw error
         })
-        // The store's URL carries its own signature: the board's token stays with the board.
-        const put = await storeFetch(ticket.url, { method: 'PUT', headers: ticket.headers, body: input.data })
+        // A store elsewhere carries its own signature, and the board's token stays with the board. A
+        // local store's URL points back at the board, so the request goes through the same transport
+        // (and the same Access credentials) as every other one to it.
+        const local = sameOrigin(ticket.url, base)
+        const put = await (local ? doFetch : storeFetch)(ticket.url, {
+          method: 'PUT',
+          headers: { ...ticket.headers, ...(local ? await headers(true) : {}) },
+          body: input.data,
+        })
         if (!put.ok) throw new BoardError('upload_failed', `The blob store refused the file: ${put.status} ${(await put.text().catch(() => '')).slice(0, 300) || put.statusText}`, put.status)
         return (await call<{ attachment: Attachment }>('POST', `/attachments/uploads/${encodeURIComponent(ticket.id)}`, { body: {} })).attachment
       }

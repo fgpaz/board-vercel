@@ -13,7 +13,7 @@ type Fixture = {
   secret: { root: number; reply: number; schedule: number; file: string; task: number }
   open: { root: number; schedule: number; task: number }
 }
-type Call = { method: 'GET' | 'POST'; path: string; body?: unknown; status: number; check?: (body: any) => void }
+type Call = { method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown; status: number; check?: (body: any) => void }
 type Walk = 'public' | ((fixture: Fixture) => Call[])
 
 const SLACK_USER = { id: 'slack:user:U1', handle: 'eve', name: 'Eve', avatar: null, isBot: false }
@@ -220,6 +220,8 @@ const WALK: Record<RouteName, Walk> = {
   uploadStart: () => [{ method: 'POST', path: '/attachments/uploads', body: { name: 'big.mp4', type: 'video/mp4', size: 10_000_000 }, status: 403 }],
   // Only its uploader finishes an upload: anyone else's is as if it didn't exist.
   uploadFinish: () => [{ method: 'POST', path: '/attachments/uploads/AAAAAAAAAAAAAAAAAAAAAA', body: {}, status: 404 }],
+  // Only its uploader writes its bytes: a ticket that isn't the caller's own is as if it didn't exist.
+  uploadBytes: () => [{ method: 'PUT', path: '/attachments/uploads/AAAAAAAAAAAAAAAAAAAAAA/bytes', status: 404 }],
   // The board's own bookkeeping spans every channel.
   inbox: () => [{ method: 'GET', path: '/inbox/slack', status: 403 }],
   // Only the board that runs a sync entry reads its source: this one runs none.
