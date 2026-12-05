@@ -12,6 +12,18 @@ const seeded = (grant, seed, shapes) => grant.principals?.length === 1 && same(b
   && shapes.some((shape) => same(grant.can, shape))
 
 /**
+ * Upstream's starting grants (g1 `all-users`, g2 `all-projects`, g3 `all-apps`), exactly as a board
+ * begins with them. The v3 seeds close the families they left open, in place: without these shapes a
+ * fresh board would keep `* = all` alongside the seeds, leaving `shared/` (and with it `shared/v2/`)
+ * open to everyone.
+ */
+const STARTING = {
+  base: { '*': 'all' },
+  projects: { '*': ['read', 'post', 'react', 'label', 'sync'] },
+  apps: { '*': ['read', 'post', 'react', 'label'] },
+}
+
+/**
  * The shapes every seed had before v3 (02/12/2026). A grant of one is that seed's own: the reconciler
  * updates it in place, so changing a seed's patterns leaves no duplicate and no orphan. Append the
  * shape a seed has now whenever its patterns change again.
@@ -77,11 +89,11 @@ function seeds(issuer, people) {
   return [
     // People and their installations: the history channel, the shared channels already granted to
     // each set of people, and their own bots/ and config/<person>/.
-    seed({ kind: 'all-users' }, BASE, [LEGACY.base]),
+    seed({ kind: 'all-users' }, BASE, [LEGACY.base, STARTING.base]),
     seed({ kind: 'oidc', issuer, claims: { sub: 'installation:*' } }, BASE, [LEGACY.base]),
     // Upstream's starting grants stay seeded; the v3 families are closed to them too.
-    seed({ kind: 'all-projects', environments: ['production', 'preview', 'development'] }, upstream(UPLINK), [LEGACY.projects]),
-    seed({ kind: 'all-apps' }, upstream(UPAPP), [LEGACY.apps]),
+    seed({ kind: 'all-projects', environments: ['production', 'preview', 'development'] }, upstream(UPLINK), [LEGACY.projects, STARTING.projects]),
+    seed({ kind: 'all-apps' }, upstream(UPAPP), [LEGACY.apps, STARTING.apps]),
     // Administrators write the tenant's configuration, in `config` and in their own channel.
     ...configured.filter((person) => person.admin).flatMap((person) => [
       seed(admin(person.name), adminCan(person.name), [LEGACY.admin, adminShared(person.name)]),

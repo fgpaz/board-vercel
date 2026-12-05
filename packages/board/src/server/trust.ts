@@ -20,7 +20,7 @@ import {
   type StoredGrant,
 } from './auth.ts'
 import type { Identity, Trust } from './backend.ts'
-import type { Decided } from './policy.ts'
+import type { Decided, GrantPolicy } from './policy.ts'
 import { whileHeadMoves } from './writes.ts'
 import { badRequest, forbidden, HttpError, notFound } from './errors.ts'
 
@@ -304,7 +304,7 @@ const ISSUER: Named = { what: 'naming an oidc issuer', doing: 'naming an oidc is
  * name an oidc issuer. A removal goes by who a principal is; an add joins one the grant names
  * already. `issuers` are the ones the board's rules trust.
  */
-async function updated(identity: Identity, state: AccessState, { id, add, remove, can, lockMeOut }: Protocol['updateGrant']['input'], issuers: readonly string[], accessIn: AccessIn, team: string | null, logins: boolean) {
+async function updated(identity: Identity, state: AccessState, { id, add, remove, can, lockMeOut }: Protocol['updateGrant']['input'], issuers: readonly string[], accessIn: AccessIn, team: string | null, logins: boolean, policy: GrantPolicy) {
   const index = indexOf(id)
   const row = index === null ? undefined : state.grants[index]
   if (!row) {
@@ -335,10 +335,12 @@ async function updated(identity: Identity, state: AccessState, { id, add, remove
   if (principals.length > 32) throw badRequest('a grant names at most 32 principals', 'invalid_grant')
   const next = can === undefined ? row.can : checkCan(can)
   // As it was, it's lifted, so it's judged by reach; adding principals or setting `can` widens it too.
-  const after = [...before.filter((other) => other.id !== storedGrant(row).id), { id: storedGrant(row).id, principals, can: next }]
+  const after: StoredGrant[] = [...before.filter((other) => other.id !== storedGrant(row).id), { id: storedGrant(row).id, principals, can: next }]
   const widens = add !== undefined || can !== undefined
   await mayGrant(identity, { revoked: row, ...(widens ? { changed: { can: next } } : {}) }, before, after, accessIn, named, lockMeOut ? undefined : after)
   if (namesIssuer(principals.filter((principal) => !row.principals.includes(principal)))) await mayGrant(identity, { changed: { can: { '*': 'all' } } }, before, after, accessIn, ISSUER)
+  // The deployment's policy, on what the update would leave, before the append it commits with.
+  await policy({ before, after })
   return { type: 'grant.updated' as const, payload: { id: row.id, principals: principals as never, can: next as never, by: identity.actor.id } }
 }
 
@@ -357,8 +359,17 @@ export function createTrust(options: {
   team: () => Promise<string | null>
   /** Whether board()'s verifier names people by their logins: a grant then names a user by one. */
   logins?: () => boolean
+  /**
+   * The deployment's grant policy, run at this frontier: every grant write looks at the grants it
+   * would leave, before the conditional append that commits it, and throws to refuse. It covers
+   * every ordinary path alike (a request, the seed reconciler, a route with the board's own
+   * authority), since all of them append here. Absent, upstream's rules decide alone.
+   */
+  grantPolicy?: GrantPolicy
 }) {
   const logins = () => options.logins?.() ?? false
+  /** The deployment's grant policy, or nothing: what each grant write runs before it commits. */
+  const policy: GrantPolicy = options.grantPolicy ?? (() => {})
   const accessIn: AccessIn = (principal, grants) => options.accessNow(principal, grants)
   const session = createServer({ contract: accessContract, store: options.store }).session(ACCESS_SESSION)
   const read = async () => (await session.state(accessReducer)).state
@@ -393,6 +404,8 @@ export function createTrust(options: {
         // No lockout to judge here: the grant it stands for isn't one the write makes.
         if (namesIssuer(grant.principals)) judge(identity, standing && { caller: standing.caller, own: standing.own }, { changed: { can: { '*': 'all' } } }, after, ISSUER)
       })
+      // The deployment's policy, on what the batch would leave, before the append that commits it.
+      await policy({ before, after })
       return session.append.ifLastIndex(index, ...made.map((grant) => ({ type: 'grant.created' as const, payload: { principals: grant.principals as never, can: grant.can as never, by: identity.actor.id } })))
     })
     const { grants } = await read()
@@ -421,7 +434,7 @@ export function createTrust(options: {
       const team = await options.team()
       const id = await whileHeadMoves(async () => {
         const { state, index } = await latest()
-        const event = await updated(identity, state, input, [], accessIn, team, logins())
+        const event = await updated(identity, state, input, [], accessIn, team, logins(), policy)
         await session.append.ifLastIndex(index, event)
         return event.payload.id
       })
@@ -466,6 +479,8 @@ export function createTrust(options: {
         const before = Object.values(state.grants).map(storedGrant)
         const after = before.filter((other) => other.id !== storedGrant(row).id)
         await mayGrant(identity, { revoked: row }, before, after, accessIn, { what: `revoke ${id}`, doing: `revoking ${id}` }, lockMeOut ? undefined : after)
+        // The deployment's policy, on what the revocation would leave, before the append that commits it.
+        await policy({ before, after })
         await session.append.ifLastIndex(index, { type: 'grant.deleted', payload: { id: row.id, by: identity.actor.id } })
         return { revoked: true }
       })

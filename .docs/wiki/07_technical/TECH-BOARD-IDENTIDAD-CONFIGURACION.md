@@ -10,7 +10,11 @@ links:
       role: behavior
     - path: apps/babel-board/src/grants.mjs
       role: behavior
+    - path: apps/babel-board/src/share.mjs
+      role: behavior
     - path: apps/babel-board/src/server.mjs
+      role: behavior
+    - path: packages/board/src/server/trust.ts
       role: behavior
 ---
 # Identidad y configuración de Babel Board
@@ -23,11 +27,15 @@ El canal tenant `config` no es el registro privado de las personas ni de las ins
 
 Caverna es el límite externo para roles y permisos del tenant, no una fuente ya conectada de las variables de arranque ni de membresías de proyecto en Board. Las reglas propias de Board están en el documento operativo enlazado; para las reglas de Caverna corresponde consultar su propio canon.
 
+Los canales de compartir que crea `POST /babel/share` viven en el subespacio reservado `shared/v2/`: el identificador es determinista sobre el conjunto ordenado de personas. La exclusividad no depende de la ruta: una política local opt-in (`grantPolicy`) corre en la frontera autoritativa de mutación de grants de Board, antes del append condicional, y sólo acepta en ese subespacio el grant exacto de un conjunto de personas, con los permisos del share. Cualquier otra escritura ordinaria que otorgue acceso allí falla antes del commit, aunque sea concurrente; esa frontera cubre también al reconciliador de seeds y a cualquier ruta con autoridad propia. La evaluación usa las primitivas de acceso de Board sobre todo el subárbol reservado y sus reglas específicas; al reutilizar un grant existente vuelve a comprobar la exclusividad frente a los grants actuales. El contrato del canal y su alcance están en el README operativo enlazado; no se duplican aquí.
+
 ## Mapa de componentes
 
 - **Cloudflare Access** — entrega la aserción firmada de la petición y es la única fuente de identidad; su política se configura fuera de este repositorio.
 - **`apps/babel-board/src/access.mjs`** — valida la aserción y resuelve la identidad verificada de una persona o de una instalación.
 - **`apps/babel-board/src/grants.mjs`** — reconcilia al arrancar los grants sembrados del tenant, uno por principal, y retira los grants heredados.
+- **`apps/babel-board/src/share.mjs`** — elige el canal v2 de un conjunto de personas, hace su grant y aporta la política que la frontera de grants aplica a `shared/v2/`.
+- **`packages/board/src/server/trust.ts`** — frontera autoritativa de mutación de grants: corre la política local antes del append condicional, así que ninguna ruta ordinaria puede otorgar acceso más amplio del que la política acepta.
 - **`apps/babel-board/src/server.mjs`** — entrada del fork: monta el inspector, publica las rutas HTTP y aplica la misma verificación de Access a cada una.
 - **Asociaciones de personas e instalaciones** — su fuente privada autorizada está pendiente; el README declara la configuración vigente y no se sustituye por un canal del tenant.
 - **Canal tenant `config`** — guarda la configuración del tenant; no es un registro de identidades ni de asociaciones de instalaciones.

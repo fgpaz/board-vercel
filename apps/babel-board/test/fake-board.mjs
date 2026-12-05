@@ -20,15 +20,21 @@ export function fakeBoard({ author = DEFAULT_AUTHOR } = {}) {
     return message
   }
 
+  const actorsById = new Map()
   const board = {
     author,
     messages,
     posts: [],
+    /** Who reacted, for the reactions a message carries: `{id, kind, handle}`. */
+    actor: (actor) => (actorsById.set(String(actor.id), actor), actor),
+    async actors({ id = [] } = {}) {
+      return id.map((one) => actorsById.get(String(one))).filter(Boolean)
+    },
     async post(channel, options) {
       const existing = options.id !== undefined ? idem.get(options.id) : undefined
       if (existing) return existing
       const id = `m${next++}`
-      const message = add({ id, channel, re: null, replyTo: null, thread: String(id), text: options.text, labels: options.labels ?? {}, author: options.author ?? author, createdAt: options.createdAt ?? now(), deleted: false })
+      const message = add({ id, channel, re: null, replyTo: null, thread: String(id), text: options.text, labels: options.labels ?? {}, author: options.author ?? author, createdAt: options.createdAt ?? now(), deleted: false, reactions: options.reactions ?? {}, by: options.by ?? { principal: 'p-board' } })
       if (options.id !== undefined) idem.set(options.id, message)
       board.posts.push({ channel, ...options, id })
       return message
@@ -39,7 +45,7 @@ export function fakeBoard({ author = DEFAULT_AUTHOR } = {}) {
       const existing = options.id !== undefined ? idem.get(options.id) : undefined
       if (existing) return existing
       const id = `m${next++}`
-      const message = add({ id, channel: root.channel, re: String(root.id), replyTo: String(root.id), thread: String(root.id), text: options.text, labels: options.labels ?? {}, author: options.author ?? author, createdAt: options.createdAt ?? now(), deleted: false })
+      const message = add({ id, channel: root.channel, re: String(root.id), replyTo: String(root.id), thread: String(root.id), text: options.text, labels: options.labels ?? {}, author: options.author ?? author, createdAt: options.createdAt ?? now(), deleted: false, reactions: options.reactions ?? {}, by: options.by ?? { principal: 'p-board' } })
       if (options.id !== undefined) idem.set(options.id, message)
       board.posts.push({ channel: root.channel, re: root.id, ...options, id })
       return message

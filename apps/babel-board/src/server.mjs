@@ -12,9 +12,10 @@ import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardP
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
-import { boardInbox, startDigest } from './inbox.mjs'
+import { boardInbox, personOf, startDigest } from './inbox.mjs'
+import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
-import { ensureShareGrant, SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
+import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -47,14 +48,24 @@ const projection = cavernaMode === 'off' ? null : projectProjection({
   leaseMs: Number(process.env.BOARD_CAVERNA_LEASE_MS),
   known: (userId) => people.has(userId),
 })
-const app = board({ backend, authenticate: access, url: boardUrl.origin, ...(projection ? { finalAccess: projection.finalAccess } : {}), watch: { ...receipts.watch, ...notices.watch, ...inbox.watch } })
+// The Access issuer mints installations' identities; shares name them by it.
+const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
+// The share policy runs at Board's own grant frontier: no ordinary route, the seed reconciler
+// included, can make a `shared/v2/` grant that isn't exactly one share.
+const app = board({
+  backend,
+  authenticate: access,
+  url: boardUrl.origin,
+  ...(projection ? { finalAccess: projection.finalAccess } : {}),
+  grantPolicy: shareGrantPolicy({ issuer }),
+  watch: { ...receipts.watch, ...notices.watch, ...inbox.watch },
+})
 receipts.start(app)
 // This deployment is one long-running container (compose.yaml, one replica): a timer here is the
 // server-side schedule. Each person's effective `board.inbox` decides when their digest sends.
 startDigest(app, { people, boardUrl: boardUrl.origin, delivered: inbox.delivered })
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
-const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
 await ensureAccessGrants(app, issuer, people, installations)
 
 // The upstream inspector keeps its own-board proxy; this wrapper sends that proxy through the
@@ -205,7 +216,7 @@ async function dispatch(incoming, outgoing, origin) {
   if (incoming.method === 'GET' && incoming.url === '/openapi.json') {
     try {
       const document = await (await app.request('/openapi.json')).json()
-      document.paths = { ...document.paths, [SHARE_PATH]: shareOpenApi }
+      document.paths = { ...document.paths, [SHARE_PATH]: shareOpenApi, [DELIVERY_PATH]: deliveryOpenApi }
       outgoing.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(document)}\n`)
     } catch {
@@ -237,6 +248,46 @@ async function dispatch(incoming, outgoing, origin) {
       reply(200, await ensureShareGrant(app, issuer, sharePeople(await readJson(incoming), caller, people)))
     } catch (error) {
       if (error instanceof ShareError) reply(error.status, { error: { code: error.code, message: error.message } })
+      else reply(500, { error: { code: 'internal_error', message: 'internal error' } })
+    }
+    return
+  }
+
+  // A sender reads what its own message delivered, per recipient: the states only, never the
+  // recipient's inbox. Board derives them from the entry, an ack on the original and the closure.
+  const deliveryId = DELIVERY_ROUTE.exec((incoming.url ?? '').split('?')[0])
+  if (incoming.method === 'GET' && deliveryId) {
+    const reply = (status, body) => {
+      outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.end(`${JSON.stringify(body)}\n`)
+    }
+    try {
+      const headers = new Headers()
+      for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+      const identity = await access({ headers })
+      if (!identity) {
+        reply(401, { error: { code: 'unauthorized', message: 'unauthenticated' } })
+        return
+      }
+      const id = decodeURIComponent(deliveryId[1])
+      // The caller's own read of the message: Board's ACL decides whether it can see it at all.
+      const seen = await app.fetch(new Request(new URL(`/messages/${encodeURIComponent(id)}`, boardUrl.origin), { headers }))
+      if (!seen.ok) {
+        reply(seen.status === 403 ? 403 : 404, { error: { code: 'message_not_found', message: 'no message you can read has that id' } })
+        return
+      }
+      const view = await seen.json().catch(() => null)
+      const message = view?.message
+      const sender = shareRequester(identity, people)
+      const author = personOf(message?.author, [...people.keys()])
+      const own = (sender !== null && sender === author) || (message?.by?.principal !== undefined && identity.id === message.by.principal)
+      if (!own) {
+        reply(403, { error: { code: 'not_sender', message: 'only the sender reads the delivery state of a message' } })
+        return
+      }
+      reply(200, await deliveryOf(app, message, { people }))
+    } catch (error) {
+      if (error instanceof DeliveryError) reply(error.status, { error: { code: error.code, message: error.message } })
       else reply(500, { error: { code: 'internal_error', message: 'internal error' } })
     }
     return

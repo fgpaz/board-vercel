@@ -17,6 +17,7 @@ import { board, markVerified } from '@vercel/board/local-server'
 import { local } from '@vercel/board/backend-local'
 import { cloudflareAccess } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'
+import { shareGrantPolicy } from './share.mjs'
 import { acceptRequest } from './d2/accept.mjs'
 import { collectRequest } from './d2/verify.mjs'
 import { loadPreviewConfig } from './d2/preview-config.mjs'
@@ -109,6 +110,8 @@ async function main() {
     backend,
     authenticate: async ({ headers }) => verifiedHeaders.get(headers) ?? null,
     url: config.origin,
+    // The same grant frontier as the ordinary deployment: no `shared/v2/` grant but a share's own.
+    grantPolicy: shareGrantPolicy({ issuer: config.issuer }),
   })
   // Ordinary upstream grants, reconciled on the preview's own volume: the trial principal gets
   // what the tenant's seed already gives that installation, nothing more.
