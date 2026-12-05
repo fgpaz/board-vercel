@@ -98,6 +98,20 @@ test('migrates the pre-v3 seeds in place and adds one grant per principal, idemp
   assert.equal(await ensureAccessGrants(board, issuer, people, installations), 0)
 })
 
+test('a fresh board reconciles upstream starting grants into the seeds, closing shared/ instead of duplicating them', async () => {
+  // Board begins with g1 `all-users` `* = all`, g2 `all-projects`, g3 `all-apps`: the seeds own them.
+  const board = fakeBoard([
+    { principals: [{ kind: 'all-users' }], can: { '*': 'all' } },
+    { principals: [{ environments: ['production', 'preview', 'development'], kind: 'all-projects' }], can: { '*': ['read', 'post', 'react', 'label', 'sync'] } },
+    { principals: [{ kind: 'all-apps' }], can: { '*': ['read', 'post', 'react', 'label'] } },
+  ])
+  await ensureAccessGrants(board, issuer, people, installations)
+  assert.deepEqual(board.state.slice(0, 3).map((grant) => grant.can), [base, upstream(UP), upstream(AP)])
+  assert.equal(board.state.filter((grant) => grant.principals.length === 1 && grant.principals[0].kind === 'all-users').length, 1)
+  // Nothing the board starts with reaches the reserved share subspace.
+  for (const grant of board.state) assert.deepEqual(explainGrants({ caller: { kind: 'user', userId: 'gabriel' }, grants: [grant], member: true }, 'shared/v2/' + '0'.repeat(32)).permissions, [])
+})
+
 test('caps upstream starting grants on the v3 families whatever their stored key order', async () => {
   const board = fakeBoard([
     { principals: [{ environments: ['production', 'preview', 'development'], kind: 'all-projects' }], can: { 'config/': ['read'], '*': ['read', 'post', 'react', 'label', 'sync'] } },

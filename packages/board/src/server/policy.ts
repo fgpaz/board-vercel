@@ -26,6 +26,27 @@ import type { ProjectIdentity } from './identity.ts'
 /** What decides a channel for a principal: the winning pattern and level, the grants there or the rule, and what they give. */
 export type Decided = { pattern: string | null; over: string[]; level: Level | null; grants: StoredGrant[]; permissions: Permission[] }
 
+/**
+ * A grant write as the board's only grant mutation frontier sees it: every grant before the write,
+ * and every grant it would leave, the changed rows included. A policy reads them and throws to
+ * refuse, and the append it would have made doesn't land.
+ */
+export type GrantWrite = {
+  /** Every grant as the write found them, on the snapshot it appends to. */
+  before: readonly StoredGrant[]
+  /** Every grant as the write would leave them: a revocation leaves its grant out. */
+  after: readonly StoredGrant[]
+}
+
+/**
+ * A policy a deployment opts into for grant writes: it runs inside the conditional append that
+ * makes each write, before it commits, so no ordinary route can make a grant it refuses, whoever
+ * writes (a request, the seed reconciler, or a route with the board's own authority), and a
+ * concurrent write makes it look again. It throws an `HttpError` to refuse. Absent, the board
+ * stores what its own rules allow.
+ */
+export type GrantPolicy = (write: GrantWrite) => void | Promise<void>
+
 /** Who may use a board, and what they may do: `board()`'s options for it. */
 export type PolicyOptions = {
   /**
@@ -46,6 +67,13 @@ export type PolicyOptions = {
    * boundary requests use, so `explain` answers what a request gets.
    */
   finalAccess?: (principal: Known, access: Access) => Promise<Access>
+  /**
+   * A policy for grant writes, at the board's authoritative frontier: it sees the grants a write
+   * would leave before the conditional append commits, and throws to refuse. It runs for every
+   * ordinary path, so a route, the seed reconciler or a caller can't grant wider access than it
+   * allows, and a concurrent write makes it look again. Absent, grants go as Board's rules allow.
+   */
+  grantPolicy?: GrantPolicy
 }
 
 /** What a build of board finds in its environment for a board's policy: Node's verifies OIDC tokens and reads the board's Vercel project. */

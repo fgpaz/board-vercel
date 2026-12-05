@@ -452,6 +452,7 @@ export function createBoard(options: BoardOptions, runtime: Runtime): Board {
     typing: async (messages, status) => (await server()).typing(messages, status),
     accessNow: (principal, grants) => policy.accessNow(principal, grants),
     explain: (principal, channel) => policy.explain(principal, channel),
+    ...(options.grantPolicy !== undefined ? { grantPolicy: options.grantPolicy } : {}),
     project: () => policy.project(),
     logins: policy.logins,
     handle: (caller) => handleOf(caller, null),

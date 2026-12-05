@@ -320,6 +320,7 @@ function build(options: A2Options, binding: BoardBinding) {
     explain: (principal, channel) => binding.explain(principal, channel),
     team: async () => (await binding.project()).teamId,
     logins: () => binding.logins,
+    ...(binding.grantPolicy !== undefined ? { grantPolicy: binding.grantPolicy } : {}),
   })
   // The schema registry, in a session of its own beside the board's.
   const schemaRegistry = createSchemas({ store: log })

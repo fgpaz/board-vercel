@@ -15,7 +15,7 @@ import { sensitiveNotices } from './notices.mjs'
 import { boardInbox, personOf, startDigest } from './inbox.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
-import { ensureShareGrant, SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
+import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -48,14 +48,24 @@ const projection = cavernaMode === 'off' ? null : projectProjection({
   leaseMs: Number(process.env.BOARD_CAVERNA_LEASE_MS),
   known: (userId) => people.has(userId),
 })
-const app = board({ backend, authenticate: access, url: boardUrl.origin, ...(projection ? { finalAccess: projection.finalAccess } : {}), watch: { ...receipts.watch, ...notices.watch, ...inbox.watch } })
+// The Access issuer mints installations' identities; shares name them by it.
+const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
+// The share policy runs at Board's own grant frontier: no ordinary route, the seed reconciler
+// included, can make a `shared/v2/` grant that isn't exactly one share.
+const app = board({
+  backend,
+  authenticate: access,
+  url: boardUrl.origin,
+  ...(projection ? { finalAccess: projection.finalAccess } : {}),
+  grantPolicy: shareGrantPolicy({ issuer }),
+  watch: { ...receipts.watch, ...notices.watch, ...inbox.watch },
+})
 receipts.start(app)
 // This deployment is one long-running container (compose.yaml, one replica): a timer here is the
 // server-side schedule. Each person's effective `board.inbox` decides when their digest sends.
 startDigest(app, { people, boardUrl: boardUrl.origin, delivered: inbox.delivered })
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
-const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
 await ensureAccessGrants(app, issuer, people, installations)
 
 // The upstream inspector keeps its own-board proxy; this wrapper sends that proxy through the

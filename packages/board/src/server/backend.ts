@@ -8,7 +8,7 @@ import type { Author } from '../contract/schemas.ts'
 import type { Access } from './access.ts'
 import type { Granted, Known, StoredGrant } from './auth.ts'
 import type { Board } from './board.ts'
-import type { Decided } from './policy.ts'
+import type { Decided, GrantPolicy } from './policy.ts'
 import type { WatcherContext } from './watcher.ts'
 import type { WriteOrigin } from './origin.ts'
 
@@ -141,6 +141,11 @@ export type BoardBinding = {
   accessNow(principal: Known, grants?: readonly StoredGrant[]): Promise<Access | null>
   /** Which grants, or which rule, decide `channel` for a principal under board()'s `access`, and what they give: what `explain` answers. */
   explain(principal: Known, channel: string): Promise<Decided>
+  /**
+   * board()'s grant policy, where a deployment opted into one: the backend runs it at its own
+   * grant mutation frontier, before the conditional append commits. Absent, its rules decide alone.
+   */
+  grantPolicy?: GrantPolicy
   /** The board's own Vercel project and team, as board() knows them: what discovery names, for clients to mint tokens with. */
   project(): Promise<{ id: string | null; teamId: string | null }>
   /**
