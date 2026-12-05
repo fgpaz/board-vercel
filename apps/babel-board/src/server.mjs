@@ -158,6 +158,18 @@ async function readJson(incoming) {
   }
 }
 
+// Clients reach this board under one mount, `/api/board` (upstream Board's own convention); the
+// wrapper's routes below answer at the origin and under that exact mount, never under a prefix a
+// caller picks. The rest of the request path reaches upstream untouched, which already serves it.
+const MOUNT = '/api/board'
+
+/** A request's path as this wrapper's routes name it: at the origin, or under the board's mount. */
+function mountRelative(url) {
+  const target = url ?? '/'
+  if (target === MOUNT) return '/'
+  return target.startsWith(`${MOUNT}/`) ? target.slice(MOUNT.length) : target
+}
+
 // This boundary receives Node's unconsumed request and the configured public origin before
 // any local handler or URL normalization. It does not authenticate or alter the request.
 async function dispatch(incoming, outgoing, origin) {
@@ -212,8 +224,11 @@ async function dispatch(incoming, outgoing, origin) {
     outgoing.end()
     return
   }
+  // Everything from here answers where the request names the board itself: the origin, or its mount.
+  const path = mountRelative(incoming.url)
   // Discovery publishes the share route too, so a client that admits only published routes reaches it.
-  if (incoming.method === 'GET' && incoming.url === '/openapi.json') {
+  // Its paths stay relative to the mount, so the same document is true at either address.
+  if (incoming.method === 'GET' && path === '/openapi.json') {
     try {
       const document = await (await app.request('/openapi.json')).json()
       document.paths = { ...document.paths, [SHARE_PATH]: shareOpenApi, [DELIVERY_PATH]: deliveryOpenApi }
@@ -227,7 +242,7 @@ async function dispatch(incoming, outgoing, origin) {
   }
   // Anyone shares with anyone here: the caller names the people, and the board grants the set with
   // its own authority, since the design closes shared/ even to administrators.
-  if (incoming.method === 'POST' && incoming.url === '/babel/share') {
+  if (incoming.method === 'POST' && path === '/babel/share') {
     const reply = (status, body) => {
       outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(body)}\n`)
@@ -255,7 +270,7 @@ async function dispatch(incoming, outgoing, origin) {
 
   // A sender reads what its own message delivered, per recipient: the states only, never the
   // recipient's inbox. Board derives them from the entry, an ack on the original and the closure.
-  const deliveryId = DELIVERY_ROUTE.exec((incoming.url ?? '').split('?')[0])
+  const deliveryId = DELIVERY_ROUTE.exec(path.split('?')[0])
   if (incoming.method === 'GET' && deliveryId) {
     const reply = (status, body) => {
       outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })

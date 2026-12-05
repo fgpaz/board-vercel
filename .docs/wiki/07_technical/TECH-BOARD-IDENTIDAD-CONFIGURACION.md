@@ -36,7 +36,7 @@ Los canales de compartir que crea `POST /babel/share` viven en el subespacio res
 - **`apps/babel-board/src/grants.mjs`** — reconcilia al arrancar los grants sembrados del tenant, uno por principal, y retira los grants heredados.
 - **`apps/babel-board/src/share.mjs`** — elige el canal v2 de un conjunto de personas, hace su grant y aporta la política que la frontera de grants aplica a `shared/v2/`.
 - **`packages/board/src/server/trust.ts`** — frontera autoritativa de mutación de grants: corre la política local antes del append condicional, así que ninguna ruta ordinaria puede otorgar acceso más amplio del que la política acepta.
-- **`apps/babel-board/src/server.mjs`** — entrada del fork: monta el inspector, publica las rutas HTTP y aplica la misma verificación de Access a cada una.
+- **`apps/babel-board/src/server.mjs`** — entrada del fork: monta el inspector, publica las rutas HTTP en la raíz y bajo el montaje `/api/board` (sólo ese; el resto del camino llega intacto al upstream), y aplica la misma verificación de Access a cada una.
 - **Asociaciones de personas e instalaciones** — su fuente privada autorizada está pendiente; el README declara la configuración vigente y no se sustituye por un canal del tenant.
 - **Canal tenant `config`** — guarda la configuración del tenant; no es un registro de identidades ni de asociaciones de instalaciones.
 - **Caverna** — canon externo de roles y permisos del tenant, fuera de este repositorio.

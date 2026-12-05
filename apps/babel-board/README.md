@@ -2,6 +2,8 @@
 
 This is the self-hosted Node entry for the fork. It uses Board's local SQLite backend and does not import the Node/Vercel server entry. Access is the only request identity provider.
 
+Clients reach it at `${BOARD_URL}/api/board`, upstream Board's own mount, and the fork's routes answer under that mount as well as at the origin: `GET /api/board/openapi.json`, `POST /api/board/babel/share` and `GET /api/board/babel/delivery/<message id>`. Only that one mount is honored, and the published paths stay relative to it, so discovery is the same document at either address. `src/server.mjs` (`MOUNT`, `mountRelative`) owns this; `/healthz`, `/people`, `/access-check` and `/inspect` stay at the origin.
+
 ## Runtime configuration
 
 Set these non-secret values in Dokploy:
