@@ -198,9 +198,9 @@ export function attachmentReceipts({
     }
     let rows
     try {
-      // The wider window: a direct upload keeps 30 days, so its message is read until then; the
-      // per-file check below keeps an older file on the rule it had.
-      const horizon = Math.max(maxAge, directMaxAge)
+      // The shorter window: a message is read as soon as its oldest rule could expire it, and the
+      // per-file check below keeps each file on the rule it had.
+      const horizon = Math.min(maxAge, directMaxAge)
       rows = db.prepare(`select data, created_at from board_messages m where m.deleted = 0 and m.channel like 'c/%' and m.created_at < ?
         and exists (select 1 from board_terms t where t.message_id = m.id and t.term = '^')`).all(now - horizon)
     } finally {
