@@ -1,8 +1,8 @@
 import { isScheduleId } from '../src/cli/main.ts'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { serve } from './http.ts'
 import { personToken, testBoard } from './harness.ts'
-import { fakeQueue } from './queue.ts'
+import { backgroundWork, fakeQueue } from './queue.ts'
 import { url, useBoard, vb } from './cli-harness.ts'
 
 useBoard()
@@ -36,8 +36,17 @@ describe('cli schedules', () => {
       expect((await vb(['schedule', 'cancel', theirs, '--as', 'claude'], as)).stdout).toBe(`canceled ${theirs}\n`)
 
       await new Promise((resolve) => setTimeout(resolve, 1100))
-      await queue.fire()
-      await vi.waitFor(async () => expect((await vb(['read', root], as)).stdout).toMatch(/↳ #\d+  u_julian · \d+s · scheduled s1\n {4}friendly ping: review\?/))
+      // The queue's drain runs on after `fire` returns: keep it, as Vercel's request context does,
+      // and wait for it to end before the read. Polling the CLI for one second made the read race a
+      // subprocess under load: the suite's read outlasted the waitFor deadline, with no reply yet.
+      const work = backgroundWork()
+      try {
+        await queue.fire()
+        await work.settled()
+      } finally {
+        work.stop()
+      }
+      expect((await vb(['read', root], as)).stdout).toMatch(/↳ #\d+  u_julian · \d+s · scheduled s1\n {4}friendly ping: review\?/)
 
       // What `schedules` prints cancels it, as do the bare number an older client sends and the `ss2` an older CLI prints.
       expect((await vb(['schedule', 'cancel', id], as)).stdout).toBe(`canceled ${id}\n`)
