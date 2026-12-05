@@ -72,7 +72,7 @@ function unwritable(error: unknown): string {
 export function local(options: LocalOptions = {}): LocalBackend {
   const dir = resolve(options.dir ?? '.board')
   let binding: BoardBinding | null = null
-  let opening: Promise<{ backend: ReturnType<typeof a2>; store: BoardStore; scheduler: LocalScheduler; blob: ReturnType<typeof fsBlob> }> | null = null
+  let opening: Promise<{ backend: ReturnType<typeof a2>; store: BoardStore; scheduler: LocalScheduler; blob: ReturnType<typeof fsBlob>; stopSweep: () => Promise<void> }> | null = null
 
   /** The board, opened on its first use: binding does no I/O. One that didn't open is tried again on the next call. */
   function open() {
@@ -97,10 +97,22 @@ export function local(options: LocalOptions = {}): LocalBackend {
       const blob = options.memory ? memoryBlob() : fsBlob(join(dir, file), { ...(options.publicUrl ? { publicUrl: options.publicUrl } : {}) })
       // What a crash left: partial bodies, writer's locks, and expired tickets' unconfirmed bytes.
       // It runs before the board serves its first request, so no writer of this process is live yet.
-      if (blob.sweep) await blob.sweep().catch(() => undefined)
+      if (blob.sweep) await blob.sweep(true)
+      let sweeping: Promise<void> | null = null
+      const timer = blob.sweep ? setInterval(() => {
+        if (sweeping) return
+        sweeping = blob.sweep!().then(() => undefined).catch((error) => {
+          console.error('direct upload expiry collection failed', error)
+        }).finally(() => { sweeping = null })
+      }, 60_000) : null
+      timer?.unref()
+      const stopSweep = async () => {
+        if (timer) clearInterval(timer)
+        await sweeping
+      }
       const backend = a2({ store, scheduler, blob })
       backend.bind(bound)
-      return { backend, store, scheduler, blob }
+      return { backend, store, scheduler, blob, stopSweep }
     })()
     opening.catch(() => (opening = null))
     return opening
@@ -128,6 +140,7 @@ export function local(options: LocalOptions = {}): LocalBackend {
       const board = opened && (await opened.catch(() => null))
       // Its timers first: one that fired after would run against a closed file.
       board?.scheduler.stop()
+      await board?.stopSweep()
       await board?.store.close()
     },
   }

@@ -40,7 +40,9 @@ export type BlobStore = {
    * writers' locks, and expired tickets' unconfirmed bytes. It never removes a confirmed file or
    * an attachment's history.
    */
-  sweep?(): Promise<number>
+  sweep?(crash?: boolean): Promise<number>
+  /** Serializes ticket operations with expiry collection for stores that need it. */
+  withTicket?<T>(id: string, action: () => Promise<T>): Promise<T>
 }
 
 /** Files in memory, for tests: forgets everything when the process ends. */
@@ -61,6 +63,18 @@ export function memoryBlob(): BlobStore {
 export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobStore {
   const path = (key: string) => join(dir, ...key.split('/'))
   const base = options.publicUrl?.replace(/\/+$/, '') ?? null
+  const active = new Map<string, Promise<void>>()
+  async function withTicket<T>(id: string, action: () => Promise<T>): Promise<T> {
+    const previous = active.get(id)
+    let release!: () => void
+    const current = new Promise<void>((resolve) => { release = resolve })
+    active.set(id, current)
+    if (previous) await previous
+    try { return await action() } finally {
+      if (active.get(id) === current) active.delete(id)
+      release()
+    }
+  }
 
   const store: BlobStore = {
     async put(key, data, contentType) {
@@ -81,6 +95,7 @@ export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobS
 
   return {
     ...store,
+    withTicket,
     async uploadUrl(key) {
       // The ticket's own random ID names the URL: a guessable one would have to guess 128 bits.
       const id = key.slice(key.lastIndexOf('/') + 1)
@@ -116,8 +131,16 @@ export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobS
         const digest = createHash('sha256')
         try {
           const reader = body.getReader()
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const expired = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              void reader.cancel().catch((error) => console.error('direct upload cancellation failed', error))
+              reject(new HttpError(410, 'upload_expired', 'this upload URL expired: start the upload again'))
+            }, Math.max(0, deadline - Date.now()))
+          })
+          try {
           for (;;) {
-            const { done, value } = await reader.read()
+            const { done, value } = await Promise.race([reader.read(), expired])
             if (done) break
             // The deadline holds while the bytes stream, not only when they start: a slow upload stops here.
             if (Date.now() >= deadline) {
@@ -132,8 +155,12 @@ export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobS
             digest.update(value)
             await handle.write(value)
           }
+          } finally {
+            clearTimeout(timer)
+            reader.releaseLock()
+          }
         } catch (error) {
-          await handle.close().catch(() => {})
+          await handle.close().catch((closeError) => console.error('direct upload file close failed', closeError))
           throw error
         }
         await handle.close()
@@ -149,6 +176,8 @@ export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobS
           if (error.code !== 'EEXIST') throw error
         })
         try {
+          // Publication must start before expiry; collection waits for this operation to settle.
+          if (Date.now() >= deadline) throw new HttpError(410, 'upload_expired', 'this upload URL expired: start the upload again')
           // A link never replaces a file, and it publishes the whole body at once.
           await link(temporary, target)
         } catch (error) {
@@ -157,37 +186,42 @@ export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobS
         }
         return { size }
       } finally {
-        await rm(temporary, { force: true }).catch(() => {})
-        await rm(lock, { force: true }).catch(() => {})
+        try {
+          await rm(temporary, { force: true })
+        } finally {
+          await rm(lock, { force: true })
+        }
       }
     },
-    async sweep() {
+    async sweep(crash = false) {
       const attachments = join(dir, 'board', 'attachments')
       const tickets = join(dir, 'board', 'uploads')
       let removed = 0
-      // The HMAC key an earlier build kept is no longer used: the ticket's opaque ID and the caller's
-      // identity carry the upload, so no secret stays beside the files.
-      await rm(join(dir, '.direct-upload-key'), { force: true })
-      // This runs before the board serves a request, so it is this process's own leftovers: no
-      // writer is live. A partial body or a writer's lock from a crash goes; a confirmed file stays.
-      for (const name of await readdir(attachments).catch(() => [] as string[])) {
-        if (!name.endsWith('.part') && !name.endsWith('.lock')) continue
+      const names = async (directory: string) => readdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [] as string[]
+        throw error
+      })
+      // Crash recovery only, before requests: match only names this implementation creates.
+      for (const name of crash ? await names(attachments) : []) {
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{21}(?:\.lock|\.[0-9a-f]{12}\.part)$/.test(name)) continue
         await rm(join(attachments, name), { force: true })
         removed += 1
       }
-      for (const name of await readdir(tickets).catch(() => [] as string[])) {
-        if (!name.endsWith('.json')) continue
+      for (const name of await names(tickets)) {
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{21}\.json$/.test(name)) continue
         const file = join(tickets, name)
         const id = name.slice(0, -'.json'.length)
+        await withTicket(id, async () => {
         let ticket: Ticket
         try {
           ticket = JSON.parse(await readFile(file, 'utf8')) as Ticket
-        } catch {
-          await rm(file, { force: true })
-          removed += 1
-          continue
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+          throw error
         }
-        if (typeof ticket?.expiresAt !== 'string' || Date.parse(ticket.expiresAt) > Date.now()) continue
+        const expiry = Date.parse(ticket?.expiresAt)
+        if (!Number.isFinite(expiry)) throw new Error(`invalid direct upload deadline in ${file}`)
+        if (expiry > Date.now()) return
         const confirmed = await stat(join(attachments, `${id}.json`)).then(
           () => true,
           (error: NodeJS.ErrnoException) => {
@@ -200,6 +234,7 @@ export function fsBlob(dir: string, options: { publicUrl?: string } = {}): BlobS
         await rm(`${file}.type`, { force: true })
         await rm(file, { force: true })
         removed += 1
+        })
       }
       return removed
     },
@@ -337,8 +372,23 @@ export async function startUpload(
  */
 export async function finishUpload(blob: BlobStore | null, id: string, caller: { id: string }): Promise<AttachmentType> {
   if (!blob) throw noBlob()
+  const finish = async (): Promise<AttachmentType> => {
+  if (!Attachment.shape.id.safeParse(id).success) throw notFound(`no upload: ${id}`, 'upload_not_found')
   const ticket = await readTicket(blob, id)
-  if (!ticket || !ownUpload(ticket, caller)) throw notFound(`no upload: ${id}`, 'upload_not_found')
+  if (!ticket) {
+    const done = await blob.get(metaKey(id))
+    if (done) {
+      const meta = JSON.parse(new TextDecoder().decode(await bytes(done.data))) as { direct?: boolean; uploadedBy?: string }
+      if (meta.direct && ownUpload({ uploadedBy: meta.uploadedBy ?? null }, caller)) return Attachment.parse(meta)
+    }
+    throw notFound(`no upload: ${id}`, 'upload_not_found')
+  }
+  if (!ownUpload(ticket, caller)) throw notFound(`no upload: ${id}`, 'upload_not_found')
+  if (Date.parse(ticket.expiresAt) <= Date.now()) {
+    const done = await blob.get(metaKey(id))
+    if (done) return Attachment.parse(JSON.parse(new TextDecoder().decode(await bytes(done.data))))
+    throw new HttpError(410, 'upload_expired', 'this upload expired: start it again')
+  }
   if (!blob.head) throw noDirectUploads()
   const stored = await blob.head(dataKey(id))
   if (!stored) throw new HttpError(409, 'not_uploaded', `nothing's been uploaded for ${id} yet: PUT the file to its URL first`)
@@ -355,6 +405,8 @@ export async function finishUpload(blob: BlobStore | null, id: string, caller: {
     return Attachment.parse(JSON.parse(new TextDecoder().decode(await bytes(done.data))))
   }
   return attachment
+  }
+  return blob.withTicket ? blob.withTicket(id, finish) : finish()
 }
 
 /**
@@ -368,6 +420,7 @@ export async function receiveDirectUpload(
   input: { id: string; body: ReadableStream<Uint8Array> | null; contentLength: string | null },
 ): Promise<{ size: number }> {
   if (!blob) throw noBlob()
+  const receive = async (): Promise<{ size: number }> => {
   const ticket = await readTicket(blob, input.id)
   // Not the caller's own is not here, exactly as finishing someone else's upload.
   if (!ticket || !ownUpload(ticket, caller)) throw notFound(`no upload: ${input.id}`, 'upload_not_found')
@@ -385,4 +438,6 @@ export async function receiveDirectUpload(
     expiresAt: ticket.expiresAt,
     ...(ticket.sha256 !== undefined ? { sha256: ticket.sha256 } : {}),
   })
+  }
+  return blob.withTicket ? blob.withTicket(input.id, receive) : receive()
 }

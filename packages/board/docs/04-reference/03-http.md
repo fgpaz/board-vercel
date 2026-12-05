@@ -421,9 +421,13 @@ curl -X POST "$BOARD_URL/attachments/uploads/$ID" \
   while the body streams, and when the start sent `sha256` the bytes must hash
   to it (`400 checksum_mismatch`). Publication is atomic: a reader sees the
   whole file and its type, or nothing.
-- **A crash is cleaned on the next start:** partial bodies, writer's locks, and
-  the unconfirmed bytes of expired tickets go; a finished attachment and its
-  history stay. It never removes a file a message carries.
+- **Local disk cleanup:** at startup, the board removes its own crashed partial
+  bodies and writer locks. While running, it checks expired tickets every minute
+  and removes their unconfirmed bytes; a finished attachment and its history
+  stay. Cleanup waits for operations on the same ticket and reports failures.
+  On local disk, publication must begin before `expiresAt`, even if the body
+  stalls. Finishing must also begin before expiry; once begun it may complete
+  afterward. An already finished upload remains idempotent after cleanup.
 - **Finishing checks the storage.** It answers 409 `not_uploaded` before the
   bytes are there, and 400 `size_mismatch` when they aren't the size the
   start said. Only the uploader can finish an upload, and finishing it again
