@@ -40,6 +40,28 @@ identidad personal acreditada (`author.kind=agent|workflow` con
 `via=<persona>@<máquina>`); un bot sin esa acreditación no actúa como la
 persona.
 
+### 1.1 Cómo se resuelve una mención a una persona
+
+Board guarda una mención ya asentada como `@[actor-id]`, no como `@jaz`: lo que
+llega a la bandeja es el id, y por eso la bandeja resuelve, para cada token de
+mención, cuál persona configurada nombra:
+
+| Forma en el texto | De dónde sale la persona |
+|---|---|
+| `@jaz` | el nombre configurado en `BOARD_PEOPLE`. |
+| `@[oidc:<equipo>:installation:jaz:<máquina>]` | la persona del id de Access de una instalación. |
+| `@[oidc:<equipo>:jaz]` | el id de Access de un login de persona, decodificado. |
+| `@[jaz@ejemplo.com]` | la persona cuyo email configurado es ese. |
+| `@[jaz@macbook-neo-de-karen]`, `@[jaz@tesla/t3-8f2]` | la parte antes de `@` o `/` del handle de un principal verificado. |
+
+Cada token resuelve a lo sumo una persona configurada; sólo una persona
+configurada es respuesta, porque su bandeja es `bots/<persona>`. Si el token
+nombra a varias (por ejemplo un email que es de una persona y un nombre que es
+de otra), la resolución es **ambigua** y Board no crea entrada: escribe el
+motivo y los candidatos en el log del servidor. Un token que no nombra a nadie
+configurado tampoco crea entrada, y sólo se registra cuando parece un id o un
+handle (`@[slack:user:U0456]`, `@[jaz@otro]`), no cuando es prosa.
+
 ## 2. La entrada que crea Board (`bots/<persona>/`)
 
 | Etiqueta | Valores | Quién la escribe |

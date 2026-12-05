@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boardInbox, effectiveInbox, mentionsOf, durationOf, startDigest, DEFAULT_INBOX } from '../src/inbox.mjs'
+import { boardInbox, effectiveInbox, mentionsOf, resolveMention, durationOf, startDigest, DEFAULT_INBOX } from '../src/inbox.mjs'
 import { parseBoardPeople } from '../src/access.mjs'
 import { fakeBoard } from './fake-board.mjs'
 
@@ -57,6 +57,53 @@ test('a mention adds one entry to the person inbox, once per source message', as
   assert.match(entry.text, /shared\/gabriel-jaz/)
   assert.match(entry.text, /«long title»/)
   assert.match(entry.text, new RegExp(`thread=${message.id}&message=${message.id}`))
+})
+
+test('resolveMention: a short name, an Access id, an email and a handle all name one person', () => {
+  const team = 'zapleirbag.cloudflareaccess.com'
+  assert.deepEqual(resolveMention('jaz', people), { person: 'jaz', reason: null, candidates: ['jaz'] })
+  // The settled form Board stores: `@[actor id]`, as the mention reaches the inbox.
+  assert.deepEqual(resolveMention(`oidc:${team}:installation:jaz:macbook-neo-de-karen`, people), { person: 'jaz', reason: null, candidates: ['jaz'] })
+  assert.deepEqual(resolveMention(`oidc:${team}:jaz`, people), { person: 'jaz', reason: null, candidates: ['jaz'] })
+  assert.deepEqual(resolveMention(`oidc:${team}:jaz%40example.com`, people), { person: null, reason: 'unknown', candidates: [] })
+  // A handle names the person before its `@`, accredited by the identity that wrote it.
+  assert.equal(resolveMention('jaz@macbook-neo-de-karen', people).person, 'jaz')
+  assert.equal(resolveMention('jaz@tesla/t3-8f2', people).person, 'jaz')
+  assert.equal(resolveMention('jaz/profile', people).person, 'jaz')
+  assert.equal(resolveMention('jaz@example.com', people).person, 'jaz')
+  assert.deepEqual(resolveMention('nobody', people), { person: null, reason: 'unknown', candidates: [] })
+})
+
+test('resolveMention never guesses: a mention several people could be names nobody', () => {
+  // `gabriel` is a person and `gabriel@example.com` is ana's email: two answers, so none.
+  const crossed = parseBoardPeople('gabriel=paz@example.com=admin,jaz=jaz@example.com,ana=gabriel@example.com')
+  assert.deepEqual(resolveMention('gabriel@example.com', crossed), { person: null, reason: 'ambiguous', candidates: ['ana', 'gabriel'] })
+})
+
+test('a settled mention of an installation adds the entry for that person', async () => {
+  const app = fakeBoard()
+  const inbox = boardInbox({ people, boardUrl })
+  // Board stores `@jaz` as `@[actor id]` on write; that is the text the inbox reads.
+  const teammate = 'oidc:zapleirbag.cloudflareaccess.com:installation:jaz:macbook-neo-de-karen'
+  const message = await messageIn(app, 'shared/gabriel-jaz', `@[${teammate}] can you look?`, human('gabriel'))
+  await run(inbox, message, app)
+  const found = entries(app)
+  assert.equal(found.length, 1)
+  assert.equal(found[0].channel, 'bots/jaz')
+  assert.equal(found[0].labels.via, 'mention')
+  assert.equal(found[0].labels.source, message.id)
+  assert.match(found[0].text, /@jaz/)
+})
+
+test('an ambiguous mention, or an id naming no configured person, adds no entry', async () => {
+  const crossed = parseBoardPeople('gabriel=paz@example.com=admin,jaz=jaz@example.com,ana=gabriel@example.com')
+  const app = fakeBoard()
+  const inbox = boardInbox({ people: crossed, boardUrl })
+  const ambiguous = await messageIn(app, 'shared/gabriel-jaz', '@[gabriel@example.com] deploy is up', human('jaz'))
+  await run(inbox, ambiguous, app)
+  const stranger = await messageIn(app, 'shared/gabriel-jaz', '@[slack:user:U0456] deploy is up', human('jaz'))
+  await run(inbox, stranger, app)
+  assert.equal(entries(app).length, 0)
 })
 
 test("a person's `kind=urgent` is a suggestion: the entry is a note marked attention=candidate", async () => {
