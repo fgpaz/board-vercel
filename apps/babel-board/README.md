@@ -79,7 +79,8 @@ A `config` thread whose root carries the label `sensitive=true` is one an admini
 
 Each person has one inbox thread, created by Board on the first entry: a root in `bots/<person>/` with labels `kind=inbox, person=<person>` and text `inbox`. Only Board writes entries, as replies to that root; the ID of a root is `inbox-<person>` and of an entry `inbox-<person>-<source>`, so a restart or a replayed event adds nothing. Entries carry `via`, `kind`, `source` (the source message's ID, or the digest window) and `channel`, plus a link into the inspector. Whoever routes for the person answers in the source thread and labels the entry `state=done`; open entries have no `state=done`.
 
-- **Immediate** (`kind=urgent`, `src/inbox.mjs`), as the message arrives: the text mentions `@<person>`, or `labels.to` names them (`via=mention` / `via=to`); the sensitive-config change above (`via=sensitive`). A person's own human messages (author kind `person`, handle `<person>`) and messages inside their own inbox thread never count; messages from their installations do.
+- **Immediate** (`src/inbox.mjs`), as the message arrives: the text mentions `@<person>`, or `labels.to` names them (`via=mention` / `via=to`); the sensitive-config change above (`via=sensitive`). A person's own human messages (author kind `person`, handle `<person>`) and messages inside their own inbox thread never count; messages from their installations do.
+- **Who sent it decides the entry's urgency, not the recipient's.** A message written by a person — their own login, or a bot that carries their accredited personal identity (`via=<person>@<machine>`) — files a `kind=note` entry: no urgency. If that person marks the message `kind=urgent`, Board records only their suggestion, the entry label `attention=candidate`; the recipient's router or their own config decides, and writes `attention=immediate` or `attention=deferred` on the entry itself (Board never writes a final priority and never rewrites that label). A message from a bot that is nobody's person keeps `kind=urgent`, so agent-to-agent urgency is unchanged, and so does the sensitive-config alert. Contract and exact fields: [docs/CT-BOARD-PERSON-DELIVERY-01.md](./docs/CT-BOARD-PERSON-DELIVERY-01.md).
 - **Digest** (`kind=note`, `via=digest`): per person, every `digest_every`, one entry listing the threads with new relevant messages since the last digest in channels of the classes in `digest_channels` — `shared` covers `shared/` and the pre-v3 `c/`, `project` covers `project/` — where the person authored a message (as a human or from an installation) or was mentioned. Messages already delivered immediately are skipped. No activity, no entry.
 
 **Effective `board.inbox`.** The tenant value lives in a `config` thread with labels `kind=config, key=board.inbox` and a fenced JSON block; a personal overlay is the same key in `config/<person>/`. Board reads its own channels and applies the contract's section 2 merge rule (`inbox-config-contract.md`, #4225): the personal value must carry the tenant's `schema`, replaces top-level fields only from the tenant's `personal` list, whole-field and shallow; a sensitive key is never overridden; the fields not allowed are ignored and reported in the merge result. Until the tenant value exists, the contract's example is the default: `{"schema":1,"mentions":"now","digest_every":"30m","digest_channels":["shared","project"],"personal":["digest_every","digest_channels"]}`.
@@ -93,6 +94,19 @@ For a CLI running outside the protected origin, set the service token through th
 `local({ dir: '/data' })` stores the default board in `/data/local.db`, attachments under `/data/local/`, and the daily SQLite online-backup snapshot under `/data/backups/board-YYYY-MM-DD.sqlite`. The first request also attempts that day's backup; subsequent snapshots run at 00:00 UTC. Both are on the persistent `board-data` volume. This is a local recovery copy, not an offsite backup.
 
 To verify/restore a copy locally, stop the server, copy the selected snapshot to a separate file, and use SQLite's backup API (or `sqlite3` `.restore`) to write a new `local.db`; never overwrite the only snapshot. See [ROLLBACK.md](./ROLLBACK.md) before any deployment.
+
+**Delivery state for the sender.** The sender of a message reads what it delivered, per recipient, at `GET /babel/delivery/<message id>` (`src/delivery.mjs`, published in `/openapi.json`):
+
+```json
+{"message":"<id>","recipients":[{"person":"jaz","via":"mention","state":"entregado","acknowledged_by":null}]}
+```
+
+- `state=entregado` — Board created that person's inbox entry. No notification, device or read is implied.
+- `state=visto` — that person, or their authorized router, reacted `check` (✅, ✔️) to the original, or closed their entry (`state=done`).
+- `state=resuelto` — that person or their router answered in the source thread and closed their entry. Another recipient's answer never counts.
+- `acknowledged_by` — `person` or `router`, so the sender can tell them apart; `null` until an ack.
+
+Only the message's sender reads it — their person (login or any of their installations), or the exact principal that posted — and only when Board's own ACL already lets them read that message. It answers states only: no entry text, no recipient channel, no schedule or policy text. A person Board never delivered to has no entry, so a retry cannot show `entregado` for them and never regresses a state. A recipient's inbox, digest and the sensitive alert stay theirs.
 
 ## Shared attachments are a hand-off
 

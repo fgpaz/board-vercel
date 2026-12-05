@@ -124,6 +124,21 @@ export async function effectiveInbox(app, person) {
   return { value, sources, ignored }
 }
 
+/**
+ * The configured person an author or actor belongs to: their login, or one of their installations
+ * (`person@machine`, and the profile a bot writes as, `person@machine/<session>`). Null for anyone
+ * else, including a bot that carries no accredited personal identity.
+ */
+export function personOf(actor, names) {
+  for (const candidate of [String(actor?.handle ?? '').toLowerCase(), String(actor?.via?.name ?? '').toLowerCase()]) {
+    if (!candidate) continue
+    if (names.includes(candidate)) return candidate
+    const prefix = names.filter((person) => candidate.startsWith(`${person}@`) || candidate.startsWith(`${person}/`)).sort((left, right) => right.length - left.length)[0]
+    if (prefix) return prefix
+  }
+  return null
+}
+
 /** The message's author is this person, as their own login or one of their installations. */
 function authoredBy(message, person) {
   const author = message.author
@@ -183,9 +198,9 @@ export async function ensureInbox(app, person) {
  * Adds one entry to a person's inbox: a reply to the inbox root. `source` is the source message's
  * id (or a digest window's key); the reply's id makes a repeated delivery add nothing.
  */
-export async function deliverEntry(app, person, { via, kind, source, channel, text, boardUrl }) {
+export async function deliverEntry(app, person, { via, kind, attention, source, channel, text, boardUrl }) {
   const root = await ensureInbox(app, person)
-  const labels = { via, kind, source, channel }
+  const labels = { via, kind, ...(attention ? { attention } : {}), source, channel }
   const posted = await app.reply(root, {
     text,
     labels,
@@ -219,6 +234,20 @@ function shown(value) {
   return `\`\`\`json\n${JSON.stringify(value, null, 1)}\n\`\`\``
 }
 
+/**
+ * The labels of an immediate entry (`via=mention|to`). A message written by a person — their own
+ * login, or a bot that carries their accredited personal identity — arrives without urgency: the
+ * entry is a `note`. If that person marks the message `kind=urgent`, Board records only their
+ * suggestion, `attention=candidate`; the recipient's router or their own config decides, and Board
+ * never writes a final priority. A message from a bot that is nobody's person keeps `kind=urgent`,
+ * so agent-to-agent urgency is unchanged (design v2, section 2; front #10106).
+ */
+export function entryLabels({ message, sender, via }) {
+  if (!sender) return { via, kind: 'urgent' }
+  const suggestion = String(message?.labels?.kind ?? '').toLowerCase() === 'urgent'
+  return { via, kind: 'note', ...(suggestion ? { attention: 'candidate' } : {}) }
+}
+
 /** The immediate entries: a mention of the person, or a `to` label naming them, as the message arrives. */
 export function boardInbox({ people, boardUrl }) {
   const configured = [...people.values()].map((person) => person.name)
@@ -229,6 +258,8 @@ export function boardInbox({ people, boardUrl }) {
     if (!message || message.deleted) return
     // Never the inbox threads themselves.
     if (await inInboxThread(app, message)) return
+    // Who sent it, when the sender is a person this board knows: their message suggests, never decides.
+    const sender = personOf(message.author, configured)
     // Never the person's own human messages.
     for (const person of configured) {
       if (writtenByHuman(message, person)) continue
@@ -238,7 +269,7 @@ export function boardInbox({ people, boardUrl }) {
       if (!via) continue
       const root = message.re ? (await app.thread(String(message.re)).catch(() => null))?.message : message
       const text = `${mention(person)} ${contextOf(message, root, message.channel)}\n\n${linkOf(message, boardUrl)}`
-      await deliverEntry(app, person, { via, kind: 'urgent', source: message.id, channel: message.channel, text })
+      await deliverEntry(app, person, { ...entryLabels({ message, sender, via }), source: message.id, channel: message.channel, text })
         .then(() => delivered.get(person)?.add(String(message.id)))
         .catch((error) => log(`couldn't deliver ${message.id} to ${person}: ${error?.code ?? error?.name ?? 'error'}`))
     }

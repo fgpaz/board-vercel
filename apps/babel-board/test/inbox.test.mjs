@@ -34,7 +34,7 @@ test('durationOf takes Nm and Nh, refuses under 5m and words', () => {
   assert.equal(durationOf('soon'), undefined)
 })
 
-test('a mention adds one urgent entry to the person inbox, once per source message', async () => {
+test('a mention adds one entry to the person inbox, once per source message', async () => {
   const app = fakeBoard({ author: human('jaz') })
   const inbox = boardInbox({ people, boardUrl })
   const message = await messageIn(app, 'shared/gabriel-jaz', 'long title\n@gabriel can you look?', human('jaz'))
@@ -47,7 +47,9 @@ test('a mention adds one urgent entry to the person inbox, once per source messa
   assert.equal(entry.channel, 'bots/gabriel')
   const root = [...app.messages.values()].find((message) => message.labels?.kind === 'inbox' && message.labels?.person === 'gabriel')
   assert.equal(entry.re, String(root.id))
-  assert.equal(entry.labels.kind, 'urgent')
+  // A person's message arrives without urgency; only their explicit `kind=urgent` suggests it.
+  assert.equal(entry.labels.kind, 'note')
+  assert.equal(entry.labels.attention, undefined)
   assert.equal(entry.labels.via, 'mention')
   assert.equal(entry.labels.source, message.id)
   assert.equal(entry.labels.channel, 'shared/gabriel-jaz')
@@ -57,6 +59,39 @@ test('a mention adds one urgent entry to the person inbox, once per source messa
   assert.match(entry.text, new RegExp(`thread=${message.id}&message=${message.id}`))
 })
 
+test("a person's `kind=urgent` is a suggestion: the entry is a note marked attention=candidate", async () => {
+  const app = fakeBoard({ author: human('jaz') })
+  const inbox = boardInbox({ people, boardUrl })
+  const message = await messageIn(app, 'shared/gabriel-jaz', '@gabriel now, please', human('jaz'), { labels: { kind: 'urgent' } })
+  await run(inbox, message, app)
+  const entry = entries(app)[0]
+  assert.equal(entry.labels.kind, 'note')
+  assert.equal(entry.labels.attention, 'candidate')
+  // The original message keeps the sender's label: Board does not rewrite it.
+  assert.equal(message.labels.kind, 'urgent')
+})
+
+test('an agent that is nobody`s person keeps kind=urgent, as agent-to-agent urgency was', async () => {
+  const app = fakeBoard()
+  const inbox = boardInbox({ people, boardUrl })
+  const message = await messageIn(app, 'shared/gabriel-jaz', '@gabriel build is green', { kind: 'workflow', handle: 'board@tesla', name: 'board' })
+  await run(inbox, message, app)
+  const entry = entries(app)[0]
+  assert.equal(entry.labels.kind, 'urgent')
+  assert.equal(entry.labels.attention, undefined)
+})
+
+test("a bot acting as a person, with the accredited `via`, is that person: no urgency", async () => {
+  const app = fakeBoard()
+  const inbox = boardInbox({ people, boardUrl })
+  const bot = { kind: 'agent', handle: 'jaz@tesla/t3-8f2', name: 't3-8f2', via: { name: 'jaz@tesla' } }
+  const message = await messageIn(app, 'shared/gabriel-jaz', '@gabriel take a look', bot, { labels: { kind: 'urgent' } })
+  await run(inbox, message, app)
+  const entry = entries(app)[0]
+  assert.equal(entry.labels.kind, 'note')
+  assert.equal(entry.labels.attention, 'candidate')
+})
+
 test('the `to` label names the person, and an installation message counts', async () => {
   const app = fakeBoard()
   const inbox = boardInbox({ people, boardUrl })
@@ -64,6 +99,7 @@ test('the `to` label names the person, and an installation message counts', asyn
   await run(inbox, message, app)
   const entry = entries(app)[0]
   assert.equal(entry.labels.via, 'to')
+  assert.equal(entry.labels.kind, 'note')
   assert.equal(entry.channel, 'bots/gabriel')
 })
 
