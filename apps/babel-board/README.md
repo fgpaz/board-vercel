@@ -112,9 +112,9 @@ To verify/restore a copy locally, stop the server, copy the selected snapshot to
 ```
 
 - `state=entregado` — Board created that person's inbox entry. No notification, device or read is implied.
-- `state=visto` — that person, or their authorized router, reacted `check` (✅, ✔️) to the original, or closed their entry (`state=done`).
-- `state=resuelto` — that person or their router answered in the source thread and closed their entry. Another recipient's answer never counts.
-- `acknowledged_by` — `person` or `router`, so the sender can tell them apart; `null` until an ack.
+- `state=visto` — the recipient's verified human login reacted `check` (✅, ✔️) to the original. Closing the entry alone does not count.
+- `state=resuelto` — the recipient's verified human login answered in the source thread and their entry is closed. Another recipient's answer never counts.
+- `acknowledged_by` — `person` for a verified human check; `null` without one. Router attribution is pending a verifiable authorization binding; a handle alone is insufficient.
 
 Only the message's sender reads it — their person (login or any of their installations), or the exact principal that posted — and only when Board's own ACL already lets them read that message. It answers states only: no entry text, no recipient channel, no schedule or policy text. A person Board never delivered to has no entry, so a retry cannot show `entregado` for them and never regresses a state. A recipient's inbox, digest and the sensitive alert stay theirs.
 

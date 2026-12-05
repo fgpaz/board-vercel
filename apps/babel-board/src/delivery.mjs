@@ -6,8 +6,6 @@
 // Only the sender reads it, and only as states: no entry text, no recipient channel, no schedule
 // and no policy text of the recipient. A person nobody reached has no entry, so nothing is shown.
 
-import { personOf } from './inbox.mjs'
-
 /** Where a sender reads its message's delivery state, and how the server publishes it. */
 export const DELIVERY_PATH = '/babel/delivery/{id}'
 /** The path a request comes in on, before it is split into the message's ID. */
@@ -66,10 +64,13 @@ const CHECKS = new Set(['check', 'white_check_mark', 'heavy_check_mark'])
 /** An immediate entry comes from a mention or a `to` label; a digest or an alert is not a delivery. */
 const IMMEDIATE = new Set(['mention', 'to'])
 
-/**
- * Who explicitly acknowledged the message with a check: a map from the configured person to who did
- * it, `person` for their own login and `router` for one of their installations.
- */
+/** Only a person's own login is attributable until router authorization can be verified. */
+function verifiedPerson(actor, names) {
+  const handle = String(actor?.handle ?? '').toLowerCase()
+  return actor?.kind === 'person' && names.includes(handle) ? handle : null
+}
+
+/** Who explicitly acknowledged the message with a check, by verified human login. */
 async function acknowledgements(app, message, names) {
   const ids = new Set()
   for (const [emoji, actors] of Object.entries(message?.reactions ?? {})) {
@@ -80,10 +81,8 @@ async function acknowledgements(app, message, names) {
   const views = await app.actors({ id: [...ids] }).catch(() => [])
   const found = new Map()
   for (const actor of views ?? []) {
-    const person = personOf(actor, names)
-    if (!person) continue
-    const who = actor.kind === 'person' ? 'person' : 'router'
-    if (who === 'person' || !found.has(person)) found.set(person, who)
+    const person = verifiedPerson(actor, names)
+    if (person) found.set(person, 'person')
   }
   return found
 }
@@ -100,13 +99,13 @@ async function entryOf(app, person, messageId) {
 /** Whether the person answered in the source thread after their entry arrived; someone else's answer never counts. */
 function answered(view, person, names, since) {
   const at = new Date(since).getTime()
-  return (view?.replies ?? []).some((reply) => personOf(reply.author, names) === person && new Date(reply.createdAt).getTime() >= at)
+  return (view?.replies ?? []).some((reply) => verifiedPerson(reply.author, names) === person && new Date(reply.createdAt).getTime() >= at)
 }
 
 /**
  * The delivery state of one message, per recipient: `entregado` when Board created that person's
- * entry, `visto` when they or their router acknowledged the original with a check (or closed the
- * entry), `resuelto` when they answered in the source thread and closed it. Ordered by nothing but
+ * entry, `visto` when they acknowledged the original with a check, `resuelto` when they answered
+ * in the source thread and their entry was closed. Router attribution awaits verified authorization. Ordered by nothing but
  * the person's name, and derived on every read, so a retry neither regresses nor duplicates it.
  */
 export async function deliveryOf(app, message, { people }) {
@@ -120,7 +119,7 @@ export async function deliveryOf(app, message, { people }) {
     if (!entry) continue
     const closed = String(entry.labels?.state ?? '') === 'done'
     const resolved = closed && answered(view, person, names, entry.createdAt)
-    const state = resolved ? 'resuelto' : acknowledged.has(person) || closed ? 'visto' : 'entregado'
+    const state = resolved ? 'resuelto' : acknowledged.has(person) ? 'visto' : 'entregado'
     recipients.push({ person, via: entry.labels.via, state, acknowledged_by: acknowledged.get(person) ?? null })
   }
   return { message: String(original.id), recipients }

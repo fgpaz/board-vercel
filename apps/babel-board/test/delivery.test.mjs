@@ -41,7 +41,7 @@ test('an entry Board created is entregado, and nothing else is shown', async () 
   assert.deepEqual(Object.keys(result.recipients[0]).sort(), ['acknowledged_by', 'person', 'state', 'via'])
 })
 
-test('an explicit check by the person or by their installation is visto, and says which', async () => {
+test('only an explicit check by the person is visto; an unverified installation is not', async () => {
   const app = board()
   const message = await delivered(app, 'shared/jaz-gabriel', '@gabriel take a look', human('jaz'))
 
@@ -53,8 +53,8 @@ test('an explicit check by the person or by their installation is visto, and say
   const router = app.actor({ id: 'a-gabriel-tesla', kind: 'workflow', handle: 'gabriel@tesla' })
   app.messages.get(String(message.id)).reactions = { white_check_mark: [router.id] }
   const seen = await one(app, message)
-  assert.equal(seen.state, 'visto')
-  assert.equal(seen.acknowledged_by, 'router')
+  assert.equal(seen.state, 'entregado')
+  assert.equal(seen.acknowledged_by, null)
 })
 
 test('a check by someone else is no ack of this recipient', async () => {
@@ -66,7 +66,7 @@ test('a check by someone else is no ack of this recipient', async () => {
   assert.deepEqual(result.recipients.map((recipient) => [recipient.person, recipient.state]), [['gabriel', 'entregado'], ['ana', 'visto']])
 })
 
-/** The router's own act: answer in the source thread, then close that person's entry with `state=done`. */
+/** Answer in the source thread, then close that person's entry with `state=done`. */
 async function resolve(app, message, person, author, { close = true, reply = true } = {}) {
   const entry = [...app.messages.values()].find((found) => found.labels?.via && found.channel === `bots/${person}`)
   if (reply) await app.reply(String(message.id), { text: 'done', author })
@@ -77,21 +77,23 @@ async function resolve(app, message, person, author, { close = true, reply = tru
 test('answering in the source thread and closing the entry is resuelto', async () => {
   const app = board()
   const message = await delivered(app, 'shared/jaz-gabriel', '@gabriel can you look?', human('jaz'))
-  await resolve(app, message, 'gabriel', installation('gabriel', 'tesla'))
+  await resolve(app, message, 'gabriel', human('gabriel'))
   const state = await one(app, message)
   assert.equal(state.state, 'resuelto')
 })
 
-test('a closed entry with no answer is only visto, and another recipient`s answer resolves nothing', async () => {
+test('closure alone, an unverified router or another recipient`s answer resolves nothing', async () => {
   const app = board()
   const message = await delivered(app, 'shared/jaz-gabriel', '@gabriel @ana look', human('jaz'))
   await resolve(app, message, 'gabriel', installation('gabriel', 'tesla'), { reply: false })
-  assert.equal((await one(app, message)).state, 'visto')
+  assert.equal((await one(app, message)).state, 'entregado')
+  await resolve(app, message, 'gabriel', installation('gabriel', 'tesla'))
+  assert.equal((await one(app, message)).state, 'entregado')
 
   const other = board()
   const shared = await delivered(other, 'shared/jaz-gabriel', '@gabriel @ana look', human('jaz'))
   await resolve(other, shared, 'gabriel', human('ana'))
-  assert.equal((await one(other, shared)).state, 'visto')
+  assert.equal((await one(other, shared)).state, 'entregado')
 })
 
 test('a recipient Board never delivered to is not listed, so nothing reads entregado', async () => {

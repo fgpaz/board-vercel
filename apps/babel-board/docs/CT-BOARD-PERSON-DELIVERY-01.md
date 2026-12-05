@@ -83,15 +83,17 @@ persona.
 | `recipients[].person` | nombre de `BOARD_PEOPLE` | Destinatario con entrada creada. |
 | `recipients[].via` | `mention` \| `to` | Por qué le llegó. |
 | `recipients[].state` | `entregado` \| `visto` \| `resuelto` | Estado derivado, ver abajo. |
-| `recipients[].acknowledged_by` | `person` \| `router` \| `null` | Quién dio el acuse; `null` sin acuse. |
+| `recipients[].acknowledged_by` | `person` \| `router` \| `null` | Quién dio el acuse; en el piloto sólo se atribuye `person`, o `null` sin acuse verificado. `router` queda pendiente de autorización verificable. |
 
 Estados, del hecho que los acredita:
 
 | Estado | Hecho |
 |---|---|
 | `entregado` | Board creó la entrada durable de esa persona. No implica notificación a un dispositivo ni lectura. |
-| `visto` | Reacción explícita `check` (✅, ✔️) de esa persona o de su router autorizado en el mensaje original, o el cierre de su entrada. Abrir la bandeja, despertar la sesión o ver el digest no cuenta. |
-| `resuelto` | Esa persona o su router respondió en el hilo de origen **y** cerró su entrada (`state=done`). No cuenta la respuesta de otro destinatario. |
+| `visto` | Reacción explícita `check` (✅, ✔️) del login humano verificado de esa persona en el mensaje original. Cerrar la entrada, abrir la bandeja, despertar la sesión o ver el digest no cuenta. |
+| `resuelto` | El login humano verificado de esa persona respondió en el hilo de origen **y** su entrada está cerrada (`state=done`). No cuenta la respuesta de otro destinatario. |
+
+El diseño admite un router autorizado, pero su atribución queda pendiente de un vínculo de autorización verificable. La forma del handle por sí sola no acredita esa autoridad; mientras tanto, el piloto falla cerrado para reacciones y respuestas de routers.
 
 Quién lee: sólo quien envió el mensaje, y sólo si la ACL vigente de Board ya le
 permite leer ese mensaje. Se acepta su persona (login o cualquiera de sus
