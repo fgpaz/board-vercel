@@ -317,8 +317,73 @@ const syncReceiptResult = {
   properties: { ok: { type: 'boolean', const: true }, attached: { type: 'boolean' } },
 }
 
+const sourceFile = { type: 'object', required: ['name', 'url'], properties: { name: string, url: nullableString } }
+const sourceMessage = {
+  type: 'object', required: ['id', 'thread', 'author', 'text', 'createdAt', 'replies', 'files'],
+  properties: {
+    id: string, thread: string, author: string, text: string, createdAt: nullableString,
+    replies: { type: 'integer' }, files: { type: 'array', items: sourceFile },
+  },
+}
+const sourceRead = {
+  type: 'object', required: ['channel', 'name', 'thread', 'messages', 'more'],
+  properties: {
+    channel: string, name: nullableString, thread: nullableString,
+    messages: { type: 'array', items: sourceMessage }, more: { type: 'boolean' }, next: nullableString,
+  },
+}
+const sourceJoin = {
+  type: 'object', required: ['channel', 'name', 'joined'],
+  properties: { channel: string, name: nullableString, joined: { type: 'boolean' } },
+}
+const common403 = [['forbidden', 'The caller lacks the required grant or permission.']] as const
+const source400 = [...common400, ['unsupported', 'This provider cannot be read or joined on demand.'], ['invalid_target', 'The target is not a channel, thread or link this provider recognizes.'], ['platform_error', 'The provider refused or failed the request for a reason the board reports as a platform error.']] as const
+const sourceRead403 = [...common403, ['private_channel', 'The provider keeps that channel private.'], ['shared_channel', 'The channel belongs to another organization.'], ['not_in_channel', 'The provider\'s app is not in that channel.'], ['missing_scope', 'The provider\'s app lacks the scope the read needs.']] as const
+const sourceJoin403 = [...common403, ['private_channel', 'The provider keeps that channel private.'], ['shared_channel', 'The channel belongs to another organization.'], ['join_disabled', 'The board did not opt in to joining channels.'], ['missing_scope', 'The provider\'s app lacks the scope joining needs.']] as const
+const source404 = [['not_synced_here', 'The board does not run this sync entry: read or join it where its sync runs.'], ['channel_not_found', 'The provider has no such channel, thread or issue.']] as const
+const provider502 = [['no_client', 'The provider has no client configured for this call.'], ['list_failed', 'The provider could not list its channels.'], ['internal_error', 'The provider reported an internal failure.'], ['fatal_error', 'The provider reported a fatal failure.'], ['service_unavailable', 'The provider is temporarily unavailable.'], ['request_timeout', 'The provider did not answer in time.']] as const
+const directoryChannel = {
+  type: 'object', required: ['path', 'lastIndex', 'messages', 'threads'],
+  properties: { path: string, lastIndex: { type: 'integer' }, messages: { type: 'integer' }, threads: { type: 'integer' } },
+  additionalProperties: true,
+}
+const directoryChannelCreated = (created: boolean) => ({
+  type: 'object', required: ['channel', 'created'], properties: { channel: directoryChannel, created: { type: 'boolean', const: created } }, additionalProperties: true,
+})
+
+
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
+  readSource: {
+    '200': success('A platform channel or thread as its provider reads it; nothing is synced or stored.', sourceRead),
+    '400': failure('Invalid read or headers.', source400),
+    ...common,
+    '403': failure('The caller or the provider refused the read.', sourceRead403),
+    '404': failure('The sync entry or the platform location is absent.', source404),
+    '429': failure('The provider rate-limited the read.', [['ratelimited', 'The provider asked the board to wait before reading again.']]),
+    '502': failure('The provider failed the read.', provider502),
+  },
+  joinSource: {
+    '200': success('The provider channel the app is in, and whether this request joined it.', sourceJoin),
+    '400': failure('Invalid join or headers.', source400),
+    ...common,
+    '403': failure('The caller or the provider refused the join.', sourceJoin403),
+    '404': failure('The sync entry or the platform location is absent.', source404),
+    '429': failure('The provider rate-limited the join.', [['ratelimited', 'The provider asked the board to wait before joining again.']]),
+    '502': failure('The provider failed the join.', provider502),
+  },
+  channels: {
+    '200': success('Readable channels by path, the board cursor, and the next path when another page exists.', { type: 'object', required: ['channels', 'cursor', 'next'], properties: { channels: { type: 'array', items: directoryChannel }, cursor: string, next: nullableString } }),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+  },
+  createChannel: {
+    '200': success('The channel already existed.', directoryChannelCreated(false)),
+    '201': success('The channel was created.', directoryChannelCreated(true)),
+    '400': failure('Invalid channel or headers.', common400),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller lacks `read` or `post` on the channel.']]),
+  },
   // Sync lookup family: these records expose only copies the caller may sync.
   syncFind: {
     '200': success('The board thread and message found, each null when not found or not available to this sync.', { type: 'object', required: ['thread', 'message'], properties: { thread: nullableString, message: nullableString } }),
