@@ -304,8 +304,71 @@ const inboxOk = {
 }
 const inbox403 = failure('Access denied.', [['forbidden', 'The caller lacks `sync` everywhere, or is narrowed with x-board-can where sync\'s records are required.']])
 
+const threadSync = {
+  type: 'object', required: ['target', 'attached'],
+  properties: { target: string, attached: { type: 'boolean' } },
+}
+const syncImportResult = {
+  type: 'object', required: ['message'],
+  properties: { message: nullableString, dropped: { type: 'array', items: string } },
+}
+const syncReceiptResult = {
+  type: 'object', required: ['ok'],
+  properties: { ok: { type: 'boolean', const: true }, attached: { type: 'boolean' } },
+}
+
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
+  // Sync lookup family: these records expose only copies the caller may sync.
+  syncFind: {
+    '200': success('The board thread and message found, each null when not found or not available to this sync.', { type: 'object', required: ['thread', 'message'], properties: { thread: nullableString, message: nullableString } }),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller has no `sync` permission in any channel.']]),
+  },
+  syncCopies: {
+    '200': success('Copies by board message and target, limited to the caller’s sync.', { type: 'object', required: ['copies'], properties: { copies: { type: 'object', additionalProperties: { type: 'object', additionalProperties: object } } } }),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller has no `sync` permission in any channel.']]),
+  },
+  syncThread: {
+    '200': success('The synced thread, its root, channel, targets and external mappings.', { type: 'object', required: ['thread', 'root', 'channel', 'targets', 'external'], properties: { thread: string, root: string, channel: string, targets: { type: 'array', items: string }, external: object } }),
+    '400': headers400,
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller has no `sync` permission in any channel.']]),
+    '404': failure('The synced thread is absent or unavailable to this sync.', [['thread_not_found', 'No thread available to this sync.']]),
+  },
+  synced: {
+    '200': success('The platform targets and the copies recorded for this message.', { type: 'object', required: ['targets'], properties: { targets: { type: 'array', items: { type: 'object', required: ['target', 'key', 'thread', 'message', 'url', 'undelivered'], properties: { target: string, key: string, thread: nullableString, message: nullableString, url: nullableString, undelivered: nullableString } } } } }),
+    '400': headers400,
+    ...common,
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+  },
+  sync: {
+    '200': success('The resolved target, and whether the thread took it now.', threadSync),
+    '400': failure('Invalid sync request or headers.', common400),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', "The caller lacks `sync` in the thread's channel, or is narrowed with x-board-can."]]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+    '409': failure('The target belongs to another thread already.', [['already_synced', 'The platform thread is synced with another board thread.']]),
+  },
+  syncImport: {
+    '200': success('The message the import wrote or changed, null when none or when the middleware dropped it, and what it answered.', syncImportResult),
+    '400': failure('Invalid import or headers.', [...common400, ['text_too_long', 'Message text exceeds the limit.'], ['reserved_label', 'A board-owned label was supplied.'], ['invalid_block', 'A structured block is malformed or fails its schema.'], ['schema_not_found', 'A structured block names an unknown schema.'], ['invalid_after', 'The after reference is invalid for this import.'], ['message_deleted', 'The message was deleted.']]),
+    ...common,
+    '403': failure('The caller cannot import here.', [['forbidden', 'The caller lacks `sync`, is narrowed with x-board-can, or speaks for a user or source it does not sync.']]),
+    '404': failure('A referenced message or attachment is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.'], ['attachment_not_found', 'An attachment is absent or unavailable to the caller.']]),
+    '409': failure('The import conflicts with current state.', [['duplicate_id', 'The write ID already belongs to a different write.'], ['already_synced', 'A platform thread or message is synced with another board thread or message.'], ['not_synced', 'The platform thread is not synced with this board thread.'], ['revision_conflict', 'The message changed since the given revision.'], ['label_conflict', "A label is not the value the write's `if` named."], ['newer_message', 'A newer message exists after the supplied precondition.']]),
+  },
+  syncReceipt: {
+    '200': success('The receipt was recorded; attached says whether a thread target was new.', syncReceiptResult),
+    '400': failure('Invalid receipt or headers.', [...common400, ['not_a_target', "The message's thread does not sync with the receipt's target."]]),
+    ...common,
+    '403': failure('The caller cannot record it.', [['forbidden', "The caller lacks `sync` in the message's channel, is narrowed with x-board-can, or does not sync the target's key."]]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+    '409': failure('The receipt conflicts with current state.', [['already_synced', 'A platform thread or message is synced with another board thread or message.']]),
+  },
   inbox: {
     '200': success('The sync key\'s raw platform events, newest first: the caller\'s own, and the board\'s where it may sync everywhere.', inboxEntries),
     '400': failure('Invalid query or headers.', common400),
