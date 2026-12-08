@@ -373,6 +373,7 @@ const openapiFailure = {
   description: 'The mounted app could not build the document.',
   content: { 'application/json': { schema: {
     type: 'object', required: ['error'], properties: { error: { type: 'string', const: 'internal_error' } }, additionalProperties: true,
+    description: 'The mounted app could not build the document.',
   } } },
 }
 const feedPage = {
@@ -826,11 +827,9 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     '503': common['503'],
   },
   // Discovery and directory family. Discovery is public: no caller is verified before it, so it
-  // declares no 401 or 403. The mounted app's redirect answers at the exact origin root only, and
-  // its 500 for the document carries `error` as a string, not the board's `error.code` object.
+  // declares no 401 or 403. The inspector redirect at the exact origin root is outside the API mount.
   discovery: {
     '200': success('Public discovery at the board address: who the board is to this request, the project tokens are minted for, and the sync entries accounts link on.', discoveryRoot),
-    '302': { description: 'The mounted app sends a browser asking for HTML at the exact origin root to its inspector. A client keeps discovery here, and the mount never redirects.', headers: { Location: { schema: string } } },
     '500': failure('Local server failure.', [['internal', 'Unexpected internal failure.'], ['no_store', 'The local SQLite store could not be opened.']]),
     '503': common['503'],
   },
@@ -854,13 +853,8 @@ export const localResponses: Record<string, Record<string, unknown>> = {
   wake: {
     '404': wake404,
   },
-  // The packaged app configures no sync entries, so it holds no engine and answers 404 for every
-  // key. The other two states belong to a deployment that does configure a provider: its adapter
-  // owns the answer, and the board answers 500 `text/plain` `intake failed` when it cannot store
-  // the event.
+  // The API mount's packaged app configures no sync entries or webhook providers.
   webhook: {
-    '200': { description: 'A deployment that configures this sync entry answers with its provider adapter\'s own status and body, or an empty 200 when another deployment holds the key and this board imports nothing. The provider owns that body: no JSON shape is declared here.' },
     '404': failure('No sync entry has that key, which is every key of the packaged app.', [['not_found', 'No sync entry named that key on this board.']]),
-    '500': { description: 'The board could not store the event.', content: { 'text/plain': { schema: { type: 'string', const: 'intake failed' } } } },
   },
 }
