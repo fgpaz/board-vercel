@@ -161,6 +161,77 @@ const grantsSchemaOne = { type: 'object', required: ['grant'], properties: { gra
 const grantsSchemaInvalid = [...common400, ['invalid_grant', 'The grant, principal or permissions are invalid.']] as const
 const grantsSchemaLockout = failure('The grant change would lock out its caller.', [['grant_lockout', 'The change would leave the caller unable to manage grants.']])
 
+// Schedules family: `POST /schedules`, `GET /schedules`, `POST /schedules/{id}/cancel`. Its constants are
+// named by the family so no other family's block can collide with them.
+const scheduleFamilyAuthor = {
+  type: 'object', description: 'Who made or stopped it: its actor, its principal, and the profile it wrote as.',
+  required: ['actor', 'principal', 'profile'],
+  properties: { actor: string, principal: string, profile: nullableString },
+}
+const scheduleFamilyActor = {
+  type: 'object', description: 'An actor as views show it; `via` appears only for an agent acting through a person.',
+  required: ['kind', 'handle', 'name', 'avatar'],
+  properties: {
+    kind: { type: 'string', enum: ['person', 'agent', 'deployment', 'workflow', 'external'] },
+    handle: string, name: string, avatar: nullableString, via, platform: string, verified: { const: true },
+  },
+  additionalProperties: true,
+}
+const scheduleFamilyAttachment = {
+  type: 'object', required: ['id', 'name', 'type', 'size'],
+  properties: { id: string, name: string, type: string, size: { type: 'integer', minimum: 0 } },
+}
+const scheduleFamilyStopped = {
+  type: 'object',
+  description: 'Who stopped it and why: a caller (`canceled`), its thread deleted, the middleware dropping its send, or its creator losing `post` there.',
+  required: ['by', 'reason'],
+  properties: { by: scheduleFamilyAuthor, reason: { type: 'string', enum: ['canceled', 'thread_deleted', 'dropped', 'revoked'] } },
+  additionalProperties: true,
+}
+const scheduleFamilyView = {
+  type: 'object',
+  description:
+    'ScheduleView; `state` is `pending` while a send is due, `done` once no send is left, and `canceled` once it was stopped, with `canceled` naming who and why. Text is blind where the caller may not read its channel: the list and the cancellation blind it, and creating one returns the text as written.',
+  required: [
+    'id', 'channel', 're', 'text', 'labels', 'noSync', 'attachments', 'first', 'every', 'until', 'times',
+    'sent', 'next', 'last', 'state', 'canceled', 'by', 'author', 'createdAt',
+  ],
+  properties: {
+    id: string, channel: string, re: nullableString, text: string,
+    labels: { type: 'object', additionalProperties: string },
+    noSync: { type: 'boolean' },
+    attachments: { type: 'array', items: scheduleFamilyAttachment },
+    first: string,
+    every: { type: ['integer', 'null'], description: 'Milliseconds between sends; null when it sends once.' },
+    until: nullableString,
+    times: { type: ['integer', 'null'] },
+    sent: { type: 'integer', minimum: 0 },
+    next: { type: ['string', 'null'], description: 'When the next send is due; null once it is done or canceled.' },
+    last: { type: ['string', 'null'], description: 'The last message it posted, by ref.' },
+    state: { type: 'string', enum: ['pending', 'done', 'canceled'] },
+    canceled: { ...scheduleFamilyStopped, type: ['object', 'null'] },
+    by: scheduleFamilyAuthor,
+    author: scheduleFamilyActor,
+    createdAt: string,
+  },
+  additionalProperties: true,
+}
+const scheduleFamilyMade = {
+  type: 'object', required: ['schedule'],
+  properties: { schedule: scheduleFamilyView, mentions },
+  additionalProperties: true,
+}
+const schedulesFamilyList = {
+  type: 'object', required: ['schedules'],
+  properties: { schedules: { type: 'array', items: scheduleFamilyView } },
+  additionalProperties: true,
+}
+const scheduleFamilyCanceled = {
+  type: 'object', required: ['schedule', 'canceled'],
+  properties: { schedule: scheduleFamilyView, canceled: { type: 'boolean' } },
+  additionalProperties: true,
+}
+
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
   // Grants and schemas: local trust and schema registry only.
@@ -414,5 +485,27 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     '400': failure('Invalid query or headers.', common400),
     ...common,
     '404': failure('No readable board message answers that link.', [['message_not_found', 'The board did not sync that link, or the caller cannot read it.']]),
+  },
+  // Schedules family: a message posted later, the caller's schedules, and stopping one.
+  schedule: {
+    '201': success('The schedule as it now stands, with the mentions its text resolved when it typed any.', scheduleFamilyMade),
+    '400': failure('Invalid schedule or headers.', [...common400, ['text_too_long', 'Message text exceeds the limit.'], ['reserved_label', 'A board-owned label was supplied.'], ['invalid_block', 'A structured block is malformed or fails its schema.'], ['schema_not_found', 'A structured block names an unknown schema.']]),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller cannot post, or label, where the schedule would send.']]),
+    '404': failure('A referenced resource is absent or hidden.', [['message_not_found', 'The thread a reply would land in is absent or unreadable.'], ['attachment_not_found', 'An attachment is absent or unavailable to the caller.']]),
+    '501': failure('This board cannot send later.', [['no_scheduler', 'A board without a scheduler keeps no schedule.']]),
+  },
+  schedules: {
+    '200': success('The schedules the caller may see, oldest first: pending ones unless `all` asks for the rest too.', schedulesFamilyList),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '404': failure('The thread named by `re` is absent or hidden.', [['message_not_found', 'The message whose thread to list is absent or unreadable.']]),
+  },
+  cancelSchedule: {
+    '200': success('The schedule as it now stands; `canceled` is false when it was done or canceled already.', scheduleFamilyCanceled),
+    '400': headers400,
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller neither made the schedule while it could post there, nor may manage its channel, though it can read it.']]),
+    '404': failure('No schedule of that ID is visible to the caller.', [['schedule_not_found', 'The schedule is absent, or its channel is unreadable to the caller.']]),
   },
 }
