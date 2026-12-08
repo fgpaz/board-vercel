@@ -145,8 +145,67 @@ const ownership403 = failure('Access denied.', [['forbidden', 'The caller lacks 
 const task404 = failure('The task is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.'], ['not_a_task', 'The message is not a task.']])
 const headers400 = failure('Invalid headers.', [['invalid_profile', 'Invalid profile header.'], ['invalid_scope', 'Invalid or obsolete scope header.']])
 
+// Grants and schema registry: the contents of principals, permissions and JSON Schema vary by record.
+const grantsSchemaGrant = {
+  type: 'object', required: ['id', 'principals', 'can', 'capped', 'by', 'at'],
+  properties: { id: string, principals: { type: 'array', items: object }, can: object, capped: { type: 'boolean' }, by: nullableString, at: nullableString },
+  additionalProperties: true,
+}
+const grantsSchemaView = {
+  type: 'object', required: ['id', 'name', 'version', 'description', 'schema', 'builtIn', 'by', 'at'],
+  properties: { id: string, name: string, version: { type: 'integer' }, description: nullableString, schema: object, builtIn: { type: 'boolean' }, by: nullableString, at: nullableString },
+  additionalProperties: true,
+}
+const grantsSchemaList = { type: 'object', required: ['grants'], properties: { grants: { type: 'array', items: grantsSchemaGrant } } }
+const grantsSchemaOne = { type: 'object', required: ['grant'], properties: { grant: grantsSchemaGrant } }
+const grantsSchemaInvalid = [...common400, ['invalid_grant', 'The grant, principal or permissions are invalid.']] as const
+const grantsSchemaLockout = failure('The grant change would lock out its caller.', [['grant_lockout', 'The change would leave the caller unable to manage grants.']])
+
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
+  // Grants and schemas: local trust and schema registry only.
+  grants: {
+    '200': success('The grants visible to a caller permitted to list them.', grantsSchemaList),
+    '400': headers400, ...common,
+  },
+  explain: {
+    '200': success('The decision for the channel; grants are omitted from the array when the caller cannot list them.', {
+      type: 'object', required: ['channel', 'pattern', 'over', 'level', 'grants', 'capped', 'can'],
+      properties: { channel: string, pattern: nullableString, over: { type: 'array', items: string }, level: { type: ['string', 'null'], enum: ['principal', 'group', 'everyone', null] }, grants: { type: 'array', items: grantsSchemaGrant }, capped: { type: 'null' }, can: { type: 'array', items: string } },
+    }),
+    '400': failure('Invalid query or headers.', common400), ...common,
+  },
+  createGrant: {
+    '200': success('The grant made.', grantsSchemaOne),
+    '400': failure('Invalid grant or headers.', grantsSchemaInvalid), ...common, '409': grantsSchemaLockout,
+  },
+  createGrants: {
+    '200': success('The grants made together, in request order.', grantsSchemaList),
+    '400': failure('Invalid grants or headers.', grantsSchemaInvalid), ...common, '409': grantsSchemaLockout,
+  },
+  updateGrant: {
+    '200': success('The grant after the change.', grantsSchemaOne),
+    '400': failure('Invalid change or headers.', [...grantsSchemaInvalid, ['not_in_grant', 'A principal to remove is not in the grant.'], ['grant_empty', 'The change would leave the grant without principals.']]),
+    ...common, '404': failure('Grant not found.', [['grant_not_found', 'A caller allowed to list grants requested an absent grant.']]), '409': grantsSchemaLockout,
+  },
+  revokeGrant: {
+    '200': success('Whether a grant was revoked; false when it was absent and the caller may list grants.', { type: 'object', required: ['revoked'], properties: { revoked: { type: 'boolean' } } }),
+    '400': failure('Invalid request or headers.', common400), ...common, '409': grantsSchemaLockout,
+  },
+  schemas: {
+    '200': success('Built-in and registered schema versions.', { type: 'object', required: ['schemas'], properties: { schemas: { type: 'array', items: grantsSchemaView } } }),
+    '400': headers400, ...common,
+  },
+  schema: {
+    '200': success('The requested schema version.', { type: 'object', required: ['schema'], properties: { schema: grantsSchemaView } }),
+    '400': failure('Invalid schema ID or headers.', [...common400, ['invalid_schema_id', 'The ID is not a schema name and version.']]), ...common,
+    '404': failure('Schema not found.', [['schema_not_found', 'No schema has this ID.']]),
+  },
+  createSchema: {
+    '200': success('The registered version and whether this request created it.', { type: 'object', required: ['schema', 'created'], properties: { schema: grantsSchemaView, created: { type: 'boolean' } } }),
+    '400': failure('Invalid schema or headers.', [...common400, ['invalid_schema', 'The schema definition is invalid.'], ['too_many_schemas', 'The registry has reached its version limit.']]), ...common,
+    '409': failure('The schema cannot be registered under this ID.', [['reserved_schema', 'The name belongs to a built-in schema.'], ['schema_immutable', 'The version exists with a different definition or description.']]),
+  },
   me: {
     '200': success('The caller this board verified, and what it may do.', me),
     '400': failure('Invalid query or headers.', common400),
