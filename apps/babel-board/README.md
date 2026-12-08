@@ -1,4 +1,6 @@
-# Babel Board server
+# Babel Board
+
+`GET /messages?channel=...&to=...` y `GET /tasks?to=...` filtran por igualdad exacta de la etiqueta `to`, sin resolver identidades ni ampliar permisos. En tareas con `state=all`, las abiertas preceden a las cerradas; el cursor opaco conserva la fase y debe continuarse con los mismos filtros. Un cursor decimal anterior inicia la fase de abiertas desde esa posición. Como en los demás listados, los cambios de estado durante la paginación no forman una instantánea. Con `latest`, se seleccionan primero las abiertas más recientes y después las cerradas más recientes. server
 
 This is the self-hosted Node entry for the fork. It uses Board's local SQLite backend and does not import the Node/Vercel server entry. Access is the only request identity provider.
 

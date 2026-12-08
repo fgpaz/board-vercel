@@ -85,6 +85,8 @@ export type ParsedFilters = z.output<typeof Filters>
  */
 export const ChannelMessagesQuery = z.strictObject({
   channel: ChannelPath,
+  /** Exact value of the message's `to` label. */
+  to: z.string().max(256).optional(),
   after: Ref.optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 })
@@ -355,6 +357,8 @@ export const CreatedTasksQuery = z.object({ request: BatchRequest.optional() })
 /** Which tasks to list: open ones unless `state` says `all` or names one. A claim whose lease has run out counts as `ready`. */
 export const TasksQuery = z.object({
   channel: z.string().optional(),
+  /** Exact value of the root's `to` label. */
+  to: z.string().max(256).optional(),
   state: z.union([z.enum(['open', 'all']), TaskState]).optional(),
   label: repeated.pipe(z.array(LabelFilter)).optional(),
   /** Who wrote the root: a handle or an actor ID, as on `/messages`. */
