@@ -5,6 +5,7 @@ import { ATTACHMENT_BYTES_MAX } from '../contract/schemas.ts'
 import { VERSION } from '../version.ts'
 import type { BackendRoute } from './backend.ts'
 import { badRequest, HttpError } from './errors.ts'
+import { localResponses } from './openapi-responses.ts'
 
 /** board()'s own routes: the files it serves, and sync's, which run where board() does. */
 export const BOARD_ROUTES = ['avatar', 'openapi', 'webhook', 'sync'] as const
@@ -164,6 +165,7 @@ export function openapi() {
   for (const [name, definition] of Object.entries(routes)) {
     const path = definition.path.replace(/:(\w+)/g, '{$1}')
     const operation: Record<string, unknown> = { operationId: name }
+    if (localResponses[name]) operation.responses = localResponses[name]
     if ('query' in definition) operation['x-query-schema'] = z.toJSONSchema(definition.query, { io: 'input' })
     if ('body' in definition)
       operation.requestBody = {

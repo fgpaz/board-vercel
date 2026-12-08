@@ -44,6 +44,9 @@ export const textTooLong = () =>
   })
 export const duplicateId = () =>
   new HttpError(409, 'duplicate_id', 'that id was already used for a different write')
+/** A sender's idempotency key, already spent on a post with other content: a retry has to ask for what landed. */
+export const idempotencyKeyReused = () =>
+  new HttpError(409, 'idempotency_key_reused', 'that idempotency key was already used for a different message')
 /** More tasks than a board makes in one batch: `most` is how many it does. Nothing was made, and its sender splits it. */
 export const batchTooLarge = (tasks: number, most: number) =>
   new HttpError(400, 'batch_too_large', `a batch makes ${most} tasks at most, and this one has ${tasks}: send it in parts`)

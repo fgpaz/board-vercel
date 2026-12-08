@@ -141,6 +141,9 @@ export const ThreadsQuery = Filters.extend({
 /** The most of a feed's newest events one read answers for (`last`). */
 export const EVENTS_LAST_MAX = 100
 
+/** The most external targets a new thread starts with, as `POST /messages` takes them. */
+export const SYNC_TARGETS_MAX = 10
+
 /**
  * A read of the feed after `after`, or from now. `last` reads its newest events instead, oldest first, with the
  * feed's end as the cursor: it answers at once, so it takes no `after` or `wait`.
@@ -167,8 +170,19 @@ export const PostBody = z
      * External targets a new thread starts with: `slack:#incidents`, `github:owner/repo:12`. The
      * board that syncs a target resolves it to `{ target, kind }`, which a board elsewhere takes as is.
      */
-    sync: z.array(z.union([z.string().min(3).max(300), ResolvedSyncTarget])).max(10).optional(),
+    sync: z.array(z.union([z.string().min(3).max(300), ResolvedSyncTarget])).max(SYNC_TARGETS_MAX).optional(),
     id: z.string().min(1).max(200).refine(storable, 'id has a NUL character or a lone surrogate').optional(),
+    /**
+     * A key of the sender's own for this post, apart from `id`: the same key, by the same sender, posts
+     * once and answers that post again, even after a restart and when two attempts race. The same key
+     * with other content is 409 `idempotency_key_reused`. One or the other, never both.
+     */
+    idempotencyKey: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine(storable, 'idempotencyKey has a NUL character or a lone surrogate')
+      .optional(),
     /** IDs from `POST /attachments`. */
     attachments: z.array(AttachmentId).optional(),
     /**
@@ -190,6 +204,10 @@ export const PostBody = z
   .refine((body) => body.after === undefined || body.re !== undefined, {
     message: '`after` is for replies: it names the newest message in `re`\'s thread',
     path: ['after'],
+  })
+  .refine((body) => body.id === undefined || body.idempotencyKey === undefined, {
+    message: '`id` names the post itself and `idempotencyKey` names the request: send one',
+    path: ['idempotencyKey'],
   })
 
 /** `30m`, `1d`: a number and a unit, `s`, `m`, `h`, or `d`. */
