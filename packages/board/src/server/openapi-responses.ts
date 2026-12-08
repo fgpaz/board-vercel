@@ -271,8 +271,59 @@ const uploadReceived = {
 }
 const noFiles501 = failure('This board keeps no files.', [['no_files', 'The board has no blob store for attachments.']])
 
+const inboxEvent = {
+  type: 'object', required: ['kind', 'thread'],
+  properties: { kind: string, thread: string },
+  additionalProperties: true,
+  description: 'A platform event normalized at intake: `kind` (message, edited, deleted, reaction, lifecycle) decides the remaining fields.',
+}
+const inboxRaw = {
+  description: 'The platform\'s own payload as the platform sent it; its shape belongs to that platform.',
+}
+const inboxEntry = {
+  type: 'object', required: ['id', 'channel', 'createdAt', 'sync', 'event', 'raw'],
+  properties: { id: string, channel: string, createdAt: string, sync: string, event: inboxEvent, raw: inboxRaw },
+  additionalProperties: true,
+  description: 'One raw platform event in a sync key\'s inbox, newest first.',
+}
+const inboxEntries = {
+  type: 'object', required: ['events'], properties: { events: { type: 'array', items: inboxEntry } }, additionalProperties: true,
+}
+const inboxItem = {
+  type: 'object', required: ['id', 'key', 'thread', 'lease', 'attempt', 'event', 'raw'],
+  properties: { id: string, key: string, thread: string, lease: string, attempt: { type: 'integer', minimum: 0 }, event: inboxEvent, raw: inboxRaw },
+  additionalProperties: true,
+  description: 'A platform event leased to the caller until it acks, one platform thread at a time and in order.',
+}
+const inboxItems = {
+  type: 'object', required: ['items'], properties: { items: { type: 'array', items: inboxItem } }, additionalProperties: true,
+}
+const inboxOk = {
+  type: 'object', description: 'The pushed events were recorded, deduplicated by their platform IDs.', required: ['ok'],
+  properties: { ok: { type: 'boolean', const: true } }, additionalProperties: true,
+}
+const inbox403 = failure('Access denied.', [['forbidden', 'The caller lacks `sync` everywhere, or is narrowed with x-board-can where sync\'s records are required.']])
+
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
+  inbox: {
+    '200': success('The sync key\'s raw platform events, newest first: the caller\'s own, and the board\'s where it may sync everywhere.', inboxEntries),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '403': inbox403,
+  },
+  inboxNext: {
+    '200': success('The next inbox events leased to the caller, one platform thread at a time and in order; empty for a sync that runs here.', inboxItems),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '403': inbox403,
+  },
+  inboxPush: {
+    '200': success('The pushed platform events were recorded, each deduplicated by its platform ID.', inboxOk),
+    '400': failure('Invalid push or headers.', common400),
+    ...common,
+    '403': inbox403,
+  },
   // Grants and schemas: local trust and schema registry only.
   grants: {
     '200': success('The grants visible to a caller permitted to list them.', grantsSchemaList),
