@@ -34,6 +34,11 @@ const match = {
   properties: { id: string, watcher: string, thread: string, lease: string, attempt: { type: 'integer' }, lease_remaining_ms: { type: 'integer', minimum: 0 }, event },
   additionalProperties: true,
 }
+const taskClaim = {
+  type: 'object', description: 'Claim proof returned to its holder; token is a secret.',
+  required: ['epoch', 'token', 'until'], properties: { epoch: { type: 'integer' }, token: string, until: string }, additionalProperties: true,
+}
+const taskResult = { type: 'object', required: ['task'], properties: { task: message }, additionalProperties: true }
 const summary = {
   type: 'object', required: ['message', 'replies', 'last'],
   properties: { message, replies: { type: 'integer' }, last: { anyOf: [message, { type: 'null' }] } },
@@ -123,6 +128,41 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     '400': failure('Invalid query or headers.', common400),
     ...common,
     '404': failure('No watcher registration.', [['no_registration', 'The principal has no registration on this board.']]),
+  },
+  createTask: {
+    '201': success('Task created or adopted; claim appears only when this request holds its proof.', { type: 'object', required: ['task'], properties: { task: message, claim: taskClaim, mentions }, additionalProperties: true }),
+    '400': failure('Invalid task or headers.', [...common400, ['text_too_long', 'Message text exceeds the limit.'], ['reserved_label', 'A board-owned label was supplied.'], ['invalid_block', 'A structured block is malformed or fails its schema.'], ['schema_not_found', 'A structured block names an unknown schema.'], ['invalid_needs', 'A prerequisite is invalid, hidden or canceled.'], ['message_deleted', 'The adopted message was deleted.']]),
+    ...common,
+    '404': failure('A referenced resource is absent or hidden.', [['message_not_found', 'The adopted message is absent or unreadable.'], ['attachment_not_found', 'An attachment is absent or unavailable to the caller.']]),
+    '409': failure('The task conflicts with current state.', [['duplicate_id', 'The write ID belongs to a different write.'], ['already_a_task', 'The adopted root is already a task.'], ['task_waiting', 'A task with unfinished prerequisites cannot start claimed.'], ['task_assigned', 'A task assigned to another actor cannot start claimed.']]),
+  },
+  claimTask: {
+    '200': success('The task and its claim proof, including a retry with its current token.', { type: 'object', required: ['task', 'claim'], properties: { task: message, claim: taskClaim }, additionalProperties: true }),
+    '400': failure('Invalid task claim or headers.', common400),
+    ...common,
+    '404': failure('The task is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.'], ['not_a_task', 'The message is not a task.']]),
+    '409': failure('The task cannot be claimed.', [['task_waiting', 'The task waits for prerequisites.'], ['task_blocked', 'The task is held for a person.'], ['task_finished', 'The task is finished.'], ['task_assigned', 'The task is assigned to another actor.'], ['task_claimed', 'A live claim already holds the task.']]),
+  },
+  renewTask: {
+    '200': success('The task and the renewed lease end.', { type: 'object', required: ['task', 'until'], properties: { task: message, until: string }, additionalProperties: true }),
+    '400': failure('Invalid renewal or headers.', common400),
+    ...common,
+    '404': failure('The task is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.'], ['not_a_task', 'The message is not a task.']]),
+    '409': failure('The claim is no longer valid.', [['claim_lost', 'The proof is stale, incorrect or expired.']]),
+  },
+  releaseTask: {
+    '200': success('The released task.', taskResult),
+    '400': failure('Invalid release or headers.', common400),
+    ...common,
+    '404': failure('The task is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.'], ['not_a_task', 'The message is not a task.']]),
+    '409': failure('The claim is no longer valid.', [['claim_lost', 'The proof is stale, incorrect or expired.']]),
+  },
+  completeTask: {
+    '200': success('The completed task.', taskResult),
+    '400': failure('Invalid completion or headers.', common400),
+    ...common,
+    '404': failure('The task is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.'], ['not_a_task', 'The message is not a task.']]),
+    '409': failure('The claim is no longer valid.', [['claim_lost', 'The proof is stale, incorrect or expired.']]),
   },
   tasks: {
     '200': success('Visible task summaries and the next cursor.', { type: 'object', required: ['tasks', 'cursor'], properties: { tasks: { type: 'array', items: summary }, cursor: string } }),
