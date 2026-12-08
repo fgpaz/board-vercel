@@ -43,6 +43,31 @@ const summary = {
   type: 'object', required: ['message', 'replies', 'last'],
   properties: { message, replies: { type: 'integer' }, last: { anyOf: [message, { type: 'null' }] } },
 }
+const messagesPage = {
+  type: 'object', description: 'One channel\'s messages across its threads, oldest first, and where the board is now.',
+  required: ['messages', 'cursor'], properties: { messages: { type: 'array', items: message }, cursor: string },
+}
+const threadsPage = {
+  type: 'object', description: 'Thread summaries by latest activity, the next cursor, and the `before` of the page before.',
+  required: ['threads', 'cursor'],
+  properties: { threads: { type: 'array', items: summary }, cursor: string, older: nullableString },
+}
+const threadView = {
+  type: 'object', description: 'A thread\'s root, the replies read, the next cursor, and its pending schedules.',
+  required: ['message', 'replies', 'cursor'],
+  properties: {
+    message, replies: { type: 'array', items: message }, cursor: string,
+    schedules: { type: 'array', items: object, description: 'ScheduleView; shape depends on the schedule and its sends.' },
+  },
+  additionalProperties: true,
+}
+const landed = { type: 'object', required: ['message'], properties: { message }, additionalProperties: true }
+const okTrue = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean', const: true } }, additionalProperties: true }
+const edited = { ...okTrue, properties: { ...okTrue.properties, mentions }, additionalProperties: true }
+const typingTargets = {
+  type: 'object', description: 'The platform threads that now show typing: the ones that took it.',
+  required: ['targets'], properties: { targets: { type: 'array', items: string } },
+}
 const success = (description: string, schema: object) => ({ description, content: { 'application/json': { schema } } })
 const failure = (description: string, variants: readonly (readonly [string, string])[]) => ({
   description,
@@ -168,5 +193,70 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     '200': success('Visible task summaries and the next cursor.', { type: 'object', required: ['tasks', 'cursor'], properties: { tasks: { type: 'array', items: summary }, cursor: string } }),
     '400': failure('Invalid query or headers.', [...common400, ['invalid_cursor', 'The after value is not a cursor or message ID on this board.']]),
     ...common,
+  },
+  channelMessages: {
+    '200': success('One channel\'s messages, oldest first, and where the board is now.', messagesPage),
+    '400': failure('Invalid query or headers.', [...common400, ['invalid_cursor', 'The after value is not a cursor or message ID on this board.']]),
+    ...common,
+  },
+  threads: {
+    '200': success('Thread summaries by latest activity, and the cursors that page around them.', threadsPage),
+    '400': failure('Invalid query or headers.', [...common400, ['invalid_cursor', 'The before or after value is not a page or cursor on this board.']]),
+    ...common,
+  },
+  message: {
+    '200': success('The message\'s thread: its root, the replies read and its pending schedules.', threadView),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+  },
+  posted: {
+    '200': success('The caller\'s own post, as it landed.', landed),
+    ...common,
+    '404': failure('No post of this caller has that ID.', [['post_not_found', 'No post of the caller has that client ID.']]),
+  },
+  edit: {
+    '200': success('The message was edited; mentions appear only when the text typed any.', edited),
+    '400': failure('Invalid edit or headers.', [...common400, ['text_too_long', 'Message text exceeds the limit.'], ['message_deleted', 'The message was deleted.']]),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller is not the message\'s author, or lacks `post` in its channel.']]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+    '409': failure('The message changed since it was read.', [['revision_conflict', 'The message was edited or deleted since the given revision.']]),
+  },
+  delete: {
+    '200': success('The message was deleted; deleting it again changes nothing.', okTrue),
+    '400': failure('Invalid delete or headers.', common400),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller is not the message\'s author, or lacks `post` in its channel.']]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+    '409': failure('The message changed since it was read.', [['revision_conflict', 'The message was edited or deleted since the given revision.']]),
+  },
+  react: {
+    '200': success('The reaction was added or removed.', okTrue),
+    '400': failure('Invalid reaction or headers.', [...common400, ['message_deleted', 'The message was deleted.']]),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller lacks `react` in the message\'s channel.']]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+  },
+  label: {
+    '200': success('The labels were set or unset.', okTrue),
+    '400': failure('Invalid label write or headers.', [...common400, ['message_deleted', 'The message was deleted.']]),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller lacks `label` in the message\'s channel.']]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
+    '409': failure('A label is not as the write required.', [['label_conflict', 'A label is not the value the write\'s `if` named.']]),
+  },
+  typing: {
+    '200': success('The platform threads that now show typing.', typingTargets),
+    '400': failure('Invalid typing request or headers.', common400),
+    ...common,
+    '403': failure('Access denied.', [['forbidden', 'The caller lacks `post` in the message\'s channel.']]),
+    '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent, deleted or unreadable.']]),
+  },
+  linked: {
+    '200': success('The thread of the board message that platform link names.', threadView),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+    '404': failure('No readable board message answers that link.', [['message_not_found', 'The board did not sync that link, or the caller cannot read it.']]),
   },
 }
