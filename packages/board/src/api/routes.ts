@@ -1063,6 +1063,12 @@ export type MatchView = {
   thread: string
   /** Acks name it. A lease that ran out is someone else's next try. */
   lease: string
+  /**
+   * What's left of that lease when the board answers, counted from the end it wrote: 0 once it has
+   * run out, which the board refuses an ack at or past. A board that hands matches out through
+   * another API keeps no such end, and leaves this out.
+   */
+  lease_remaining_ms?: number
   /** How many tries came before this one. */
   attempt: number
   /** The event, as `vb tail --json` prints it, as the registrant may see it. */

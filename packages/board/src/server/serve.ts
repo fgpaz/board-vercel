@@ -1158,6 +1158,15 @@ export async function createServe(context: BoardContext): Promise<Serve> {
   }
 
   async function dispatch(request: Request, injected: Caller | PlatformCaller | null): Promise<Response> {
+    const target = route(request.method, new URL(request.url).pathname)?.target
+    const response = await dispatchRequest(request, injected)
+    if (target?.kind === 'protocol' && (target.name === 'matches' || target.name === 'ack')) {
+      response.headers.set('cache-control', 'private, no-store')
+    }
+    return response
+  }
+
+  async function dispatchRequest(request: Request, injected: Caller | PlatformCaller | null): Promise<Response> {
     try {
       const url = new URL(request.url)
       const match = route(request.method, url.pathname)

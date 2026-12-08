@@ -2172,7 +2172,15 @@ const CHECKS: Check[] = [
         check(match, 'a pull should hand out the match for the post')
         same(match.watcher, 'conformance', "the match's watcher")
         await ctx.board.ack(match.id, { lease: match.lease })
-        await rejects(ctx.board.ack(match.id, { lease: match.lease }), 404, 'no_match', 'acking a match twice')
+        // Done once. A board that keeps its log names the second ack as consumed; one that hands matches
+        // out through an API that keeps none refuses it as it always did.
+        const refused = await ctx.board.ack(match.id, { lease: match.lease }).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        check(refused !== undefined, 'acking a match twice: expected a refusal, and it succeeded')
+        const known = refused instanceof BoardError && ((refused.status === 409 && refused.code === 'ack_consumed') || (refused.status === 404 && refused.code === 'no_match'))
+        if (!known) throw new Mismatch(`acking a match twice: expected 409 ack_consumed or 404 no_match, got ${refused instanceof BoardError ? `${refused.status} ${refused.code}` : String(refused)}`)
       } finally {
         await ctx.board.register({ ...where, watch: {} })
       }
