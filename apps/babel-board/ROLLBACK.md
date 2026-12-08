@@ -15,10 +15,10 @@ Before deployment, capture the current Dokploy revision and confirm the schedule
 
 | What | Value |
 |---|---|
-| Build source | `54ff3f064b32b631d1b963d470e29198c6b9a1d1` — commit desde el que se construyó la imagen |
+| Build source | `02d414e828c1fe301bca799593cd68140b509393` — commit desde el que se construyó la imagen |
 | Release config | Commit de `main` que fija el digest en `compose.yaml` |
-| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:a9843254bf52c4a32183da5e910f2fbc83a2ce1c0354bc5b7260363b51bb5cf3` |
-| Previous image | `127.0.0.1:5000/babel-board/board@sha256:40d2191152f6c88e4391c5fdcffcd4694727292c07e1fd4a724ec5f2645edb17`, construida desde `735cdbed4259447bf58d56f3018bc5aafa244364` |
+| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:1cc70dd7b2865002d790357145a8f41049ed3ee7f06664fbb6459a55b260d142` |
+| Previous image | `127.0.0.1:5000/babel-board/board@sha256:a9843254bf52c4a32183da5e910f2fbc83a2ce1c0354bc5b7260363b51bb5cf3`, construida desde `54ff3f064b32b631d1b963d470e29198c6b9a1d1` |
 
 Never write a digest no read produced: it comes from the publish step (`@sha256:` printed by the push) or an immutable read of the same reference, never from a tag, a default, `latest` or a local Docker image ID. A proposal or an earlier note is not proof of the immutable digest.
 
@@ -29,7 +29,7 @@ Change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the prev
 ```yaml
 services:
   board:
-    image: 127.0.0.1:5000/babel-board/board@sha256:40d2191152f6c88e4391c5fdcffcd4694727292c07e1fd4a724ec5f2645edb17
+    image: 127.0.0.1:5000/babel-board/board@sha256:a9843254bf52c4a32183da5e910f2fbc83a2ce1c0354bc5b7260363b51bb5cf3
 ```
 
 This is the only lane confirmed for this deployment. A push to `main` composes this exact file, so the same Compose project, its `dokploy.*` deployment labels, the checkpoint Dokploy keeps and the external `babel-board-node-data` volume all stay as they are; nothing builds, no tag is involved and no parallel service appears. One writer: no other push, manual deploy or container change while it runs. Record the previous digest before the change and the new one after it; both stay in the registry by digest.
