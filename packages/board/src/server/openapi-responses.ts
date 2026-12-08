@@ -350,6 +350,49 @@ const directoryChannel = {
 const directoryChannelCreated = (created: boolean) => ({
   type: 'object', required: ['channel', 'created'], properties: { channel: directoryChannel, created: { type: 'boolean', const: created } }, additionalProperties: true,
 })
+const directoryActor = {
+  type: 'object', required: ['id', 'kind', 'handle', 'name', 'avatar'],
+  properties: { id: string, kind: string, handle: string, name: string, avatar: nullableString, via, platform: string, verified: { const: true } },
+  additionalProperties: true,
+}
+
+// Discovery, OpenAPI and feed family: GET /, GET /openapi.json and GET /events, whose success is a
+// document or a stream rather than an object, plus the two routes only one deployment answers.
+const discoveryRoot = {
+  type: 'object', required: ['version', 'url', 'audience', 'team_id', 'project_id', 'sync'],
+  properties: { version: string, url: string, audience: string, team_id: nullableString, project_id: nullableString, sync: { type: 'array', items: syncEntry } },
+  additionalProperties: true,
+}
+const openapiDocument = {
+  type: 'object', required: ['openapi', 'info', 'paths'],
+  properties: { openapi: string, info: object, paths: object },
+  additionalProperties: true,
+  description: 'The OpenAPI document, with the paths the app publishes added to the board\'s own.',
+}
+const openapiFailure = {
+  description: 'The mounted app could not build the document.',
+  content: { 'application/json': { schema: {
+    type: 'object', required: ['error'], properties: { error: { type: 'string', const: 'internal_error' } }, additionalProperties: true,
+  } } },
+}
+const feedPage = {
+  type: 'object', required: ['events', 'cursor'],
+  properties: { events: { type: 'array', items: event }, cursor: string },
+  additionalProperties: true,
+  description: 'The feed\'s events after the cursor, or its newest when `last` asked, and the next cursor.',
+}
+const feedStream = {
+  type: 'string',
+  description: 'Server-sent events: `event: board` frames whose `data` is one feed event, plus `id:` cursor lines, a `: connected` comment and `: ping` keep-alives. The first page is read before the stream starts, so a bad cursor or a refusal answers the JSON error instead.',
+}
+const feedResponses = {
+  description: 'The feed, as JSON or as a server-sent event stream when `Accept: text/event-stream` asks for it.',
+  content: {
+    'application/json': { schema: feedPage },
+    'text/event-stream': { schema: feedStream },
+  },
+}
+const wake404 = failure('This local backend serves no wake-up route.', [['not_found', 'No compiled local route answers POST /wake.']])
 
 
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
@@ -781,5 +824,43 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     '500': common['500'],
     '501': failure('This board takes no files or no direct uploads.', [['no_files', 'The board has no blob store for attachments.'], ['no_direct_uploads', 'The blob store cannot sign a URL for direct uploads.']]),
     '503': common['503'],
+  },
+  // Discovery and directory family. Discovery is public: no caller is verified before it, so it
+  // declares no 401 or 403. The mounted app's redirect answers at the exact origin root only, and
+  // its 500 for the document carries `error` as a string, not the board's `error.code` object.
+  discovery: {
+    '200': success('Public discovery at the board address: who the board is to this request, the project tokens are minted for, and the sync entries accounts link on.', discoveryRoot),
+    '302': { description: 'The mounted app sends a browser asking for HTML at the exact origin root to its inspector. A client keeps discovery here, and the mount never redirects.', headers: { Location: { schema: string } } },
+    '500': failure('Local server failure.', [['internal', 'Unexpected internal failure.'], ['no_store', 'The local SQLite store could not be opened.']]),
+    '503': common['503'],
+  },
+  actors: {
+    '200': success('Visible actors and the board cursor. A caller that does not read every channel sees those it saw, was mentioned by or acted with, and itself.', { type: 'object', required: ['actors', 'cursor'], properties: { actors: { type: 'array', items: directoryActor }, cursor: string } }),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+  },
+  openapi: {
+    '200': success('The OpenAPI document this board serves, with the paths the mounted app publishes added to the board\'s own.', openapiDocument),
+    '500': openapiFailure,
+  },
+  events: {
+    '200': feedResponses,
+    '400': failure('Invalid query or headers.', [...common400, ['invalid_cursor', 'The after value is not a cursor or message ID on this board.']]),
+    ...common,
+  },
+  // This local backend compiles no /wake route (its own routes are empty), so its real answer is a
+  // 404 before any caller is verified. A board on http() serves /wake from its backend instead
+  // (200 { ran } or 202 with no body), which this local contract does not claim.
+  wake: {
+    '404': wake404,
+  },
+  // The packaged app configures no sync entries, so it holds no engine and answers 404 for every
+  // key. The other two states belong to a deployment that does configure a provider: its adapter
+  // owns the answer, and the board answers 500 `text/plain` `intake failed` when it cannot store
+  // the event.
+  webhook: {
+    '200': { description: 'A deployment that configures this sync entry answers with its provider adapter\'s own status and body, or an empty 200 when another deployment holds the key and this board imports nothing. The provider owns that body: no JSON shape is declared here.' },
+    '404': failure('No sync entry has that key, which is every key of the packaged app.', [['not_found', 'No sync entry named that key on this board.']]),
+    '500': { description: 'The board could not store the event.', content: { 'text/plain': { schema: { type: 'string', const: 'intake failed' } } } },
   },
 }
