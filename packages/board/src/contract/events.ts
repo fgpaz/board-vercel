@@ -53,6 +53,8 @@ export const boardEvents = {
       thread: ThreadKey,
       labels: Labels,
       noSync: z.boolean(),
+      /** Versioned digest of a keyed post's normalized request; absent on older events. */
+      requestFingerprint: z.string().regex(/^v1:[0-9a-f]{64}$/).optional(),
       by: Author,
       origin: Origin.nullable(),
       from: From,

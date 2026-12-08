@@ -33,7 +33,7 @@ import { createRegistry, storedPrincipal, type SyncEntrySpec } from './registry.
 import { METHODS } from './routing.ts'
 import { authorizeMessage, authorizeOwn, authorizePost, blindText, trusted, writeAttach, writeChannel, writeDelete, writeEdit, writeLabels, writeLinks, writePost, writeReaction, writeRoots, landedBatch, deploymentIdentity, landedFor, type Identity, type WriteContext } from './writes.ts'
 import { SYNC_ACTOR, type WriteOrigin } from './origin.ts'
-import { derivedId, isKeyIdOf } from '../client/ids.ts'
+import { derivedId, idempotencyKeyId, isKeyIdOf } from '../client/ids.ts'
 import { DroppedError, MIDDLEWARE_ACTOR } from './middleware.ts'
 import { VERSION } from '../version.ts'
 
@@ -431,6 +431,9 @@ function build(options: A2Options, binding: BoardBinding) {
     const body = { ...parsed, re: parsed.re === undefined ? undefined : messageAt(parsed.re) }
     const proofs = await authorizePost(writes, principal.access, body)
     ownId(caller, principal, body.id)
+    // A post under the sender's own key carries the ID that key derives for it, under that sender and
+    // this operation: a retry is the same event, and the log's own uniqueness is what makes it land once.
+    const id = body.idempotencyKey === undefined ? body.id : await idempotencyKeyId(identity.author, 'post', body.idempotencyKey)
     const attachments = await attachmentsFor(principal, body.attachments)
     const { schedule } = caller.origin
     const message = await writePost(writes, {
@@ -442,7 +445,8 @@ function build(options: A2Options, binding: BoardBinding) {
       text: body.text,
       labels: body.labels,
       noSync: body.noSync,
-      id: body.id,
+      id,
+      ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey } : {}),
       sync: body.sync,
       after: afterAt(body.after),
       // A schedule's send, which only this board's own schedules make.

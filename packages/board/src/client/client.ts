@@ -130,6 +130,11 @@ export type PostOptions = {
   sync?: string[]
   /** Makes retries idempotent: the same id never posts twice. */
   id?: string
+  /**
+   * A key of your own for this post, instead of `id`: the same key with the same content posts once and
+   * answers that post again, and with other content it is a 409 `idempotency_key_reused`.
+   */
+  idempotencyKey?: string
   /** Files from `upload`, or their IDs. */
   attachments?: (Attachment | string)[]
 }

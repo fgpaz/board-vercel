@@ -14,7 +14,7 @@ import { replaceMentions } from '../contract/mentions.ts'
 import { syncTarget, type SyncTarget } from './targets.ts'
 import type { BoardSession } from './a2.ts'
 import type { BoardReads } from './reads.ts'
-import { badRequest, duplicateId, forbidden, HttpError, notFound } from './errors.ts'
+import { badRequest, duplicateId, forbidden, HttpError, idempotencyKeyReused, notFound } from './errors.ts'
 import { view, type Reader } from './feed.ts'
 import type { MessageView } from '../api/routes.ts'
 import type { WriteSource } from './middleware.ts'
@@ -206,6 +206,11 @@ export type PostInput = WriteOrigin & {
   labels?: Labels | undefined
   noSync?: boolean | undefined
   id?: string | undefined
+  /**
+   * The sender's own key for this request, apart from `id`: the post's event ID comes from it (see
+   * `idempotencyKeyId`), so a retry is that same event and the log's own uniqueness makes it land once.
+   */
+  idempotencyKey?: string | undefined
   /** Targets the new thread starts with, as the board that syncs them resolved them; a plain one's kind goes by its shape. */
   sync?: (string | SyncTarget)[] | undefined
   origin?: Origin | null
@@ -282,6 +287,14 @@ async function replayOf(ctx: WriteContext, input: PostInput, place: { channel: s
   if (input.id === undefined) return null
   const landed = await ctx.reads.byEventId(input.id)
   if (!landed) return null
+  // A post under a key is that same event as its retry, so what the retry asks for must be what landed.
+  // A key spent on other content is another request reusing it: a conflict, never a second message.
+  if (input.idempotencyKey !== undefined) {
+    const shown = await landedFor(ctx, input.identity, landed)
+    if (!shown) throw duplicateId()
+    if (!(await asksForLanded(ctx, input, landed, place))) throw idempotencyKeyReused()
+    return shownTo(shown, input.identity.principal.access, sent)
+  }
   // Only the same author's post in the same place is a retry. Text and labels can't tell:
   // the middleware may have changed them, and edits may have since.
   if (landed.channel !== place.channel || landed.re !== place.re || landed.replyTo !== place.replyTo) throw duplicateId()
@@ -289,6 +302,48 @@ async function replayOf(ctx: WriteContext, input: PostInput, place: { channel: s
   if (!shown) throw duplicateId()
   return shownTo(shown, input.identity.principal.access, sent)
 }
+
+/** Compare against the immutable post itself, never neighboring events or its edited view. */
+async function asksForLanded(
+  ctx: WriteContext,
+  input: PostInput,
+  landed: Message,
+  place: { channel: string; re: number | null; replyTo: number | null },
+): Promise<boolean> {
+  const events = (await ctx.session.history({ gte: landed.id, lte: landed.id })) as BoardEvent[]
+  const first = events[0]
+  return !!first && first.type === 'message.posted' && first.payload.requestFingerprint !== undefined &&
+    first.payload.requestFingerprint === await postFingerprint(normalizedPost(input, place))
+}
+
+/** Exactly the targets commitPost emits: first occurrence of each destination wins, in order. */
+function postTargets(input: PostInput, re: number | null) {
+  const targets: { target: string; kind: 'channel' | 'thread'; cause: 'request' }[] = []
+  if (re === null) for (const requested of input.sync ?? []) {
+    const target = syncTarget(requested)
+    if (!targets.some((t) => t.target === target.target)) targets.push({ ...target, cause: 'request' })
+  }
+  return targets
+}
+
+function normalizedPost(input: PostInput, place: { channel: string; re: number | null; replyTo: number | null }) {
+  const { principal, profile, actor } = input.identity.author
+  return { ...place, author: { principal, profile, actor }, text: input.text, labels: input.labels ?? {},
+    noSync: input.noSync ?? false, attachments: input.attachments ?? [], sync: postTargets(input, place.re) }
+}
+
+async function postFingerprint(normalized: ReturnType<typeof normalizedPost>) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical(normalized)))
+  return `v1:${Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** `value` as JSON with its keys in one order, for telling two of them apart by what they say. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, each: unknown) =>
+    each === null || typeof each !== 'object' || Array.isArray(each)
+      ? each
+      : Object.fromEntries(Object.entries(each).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+  ) ?? 'null'
 
 /**
  * A post that landed, as its author may have it back: only the same author's, and one in a
@@ -331,14 +386,9 @@ async function commitPost(
   const { identity } = input
   const { channel, re, replyTo, thread, id, sent } = placed
   const { state: actors } = await ctx.session.state(actorsReducer)
-  // The targets it asks for.
-  const targets: { target: string; kind: 'channel' | 'thread'; cause: 'request' }[] = []
-  if (re === null) {
-    for (const requested of input.sync ?? []) {
-      const target = syncTarget(requested)
-      if (!targets.some((t) => t.target === target.target)) targets.push({ ...target, cause: 'request' })
-    }
-  }
+  const normalized = normalizedPost(input, { channel, re, replyTo })
+  const targets = normalized.sync
+  const requestFingerprint = input.idempotencyKey === undefined ? undefined : await postFingerprint(normalized)
 
   const seen = seenFor(identity, actors)
   const synced = await Promise.all(
@@ -355,17 +405,18 @@ async function commitPost(
       type: 'message.posted',
       ...(id ? { id } : {}),
       payload: {
-        channel: channel!,
-        text: input.text,
-        re,
-        replyTo,
+        channel: normalized.channel,
+        text: normalized.text,
+        re: normalized.re,
+        replyTo: normalized.replyTo,
         thread,
-        labels: input.labels ?? {},
-        noSync: input.noSync ?? false,
+        labels: normalized.labels,
+        noSync: normalized.noSync,
+        ...(requestFingerprint ? { requestFingerprint } : {}),
         by: identity.author,
         origin: input.origin ?? null,
         from: input.from ?? null,
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        ...(normalized.attachments.length ? { attachments: normalized.attachments } : {}),
         ...(input.links?.length ? { links: input.links } : {}),
         ...(input.schedule ? { schedule: input.schedule } : {}),
         ...(identity.principal.access.readable(channel!) ? {} : { blind: true as const }),
@@ -395,7 +446,9 @@ async function commitPost(
     else rows = input.after === undefined || re === null ? await ctx.session.append(...events) : await appendWhile(ctx, nothingAfter(ctx, re, input.after), events)
   } catch (error) {
     // The same request sent twice at once: what came after `after`, or took its ID, may be the other one.
-    const twice = (error instanceof HttpError && error.code === 'newer_message') || (input.with !== undefined && duplicateEvent(error))
+    // A post under a key that lost the race wrote nothing at all: its event is the board's already.
+    const twice =
+      (error instanceof HttpError && error.code === 'newer_message') || duplicateEvent(error) && (input.with !== undefined || input.idempotencyKey !== undefined)
     const replayed = twice ? await replayOf(ctx, input, { channel, re, replyTo }, sent) : null
     if (replayed) return replayed
     throw error

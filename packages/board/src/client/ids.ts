@@ -106,3 +106,14 @@ export const keyId = async (principal: string, derived: string) => `key:${princi
  */
 export const isKeyIdOf = (id: string, principal: string) =>
   id.startsWith(`key:${principal}:`) && /^[0-9a-f]{32}$/.test(id.slice(`key:${principal}:`.length))
+
+/**
+ * The event ID a post under a sender's `idempotencyKey` lands with: one per sender and its operation,
+ * so no other sender posts with it first, and the same request again is that same event. It says
+ * nothing about the content: a key spent on other content is a different request, refused by the board.
+ */
+export const idempotencyKeyId = async (
+  author: { principal: string; profile: string | null; actor: string },
+  operation: string,
+  key: string,
+) => keyId(author.principal, await derivedId('board-idempotency', operation, author.profile ?? '', author.actor, key))
