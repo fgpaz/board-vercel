@@ -816,7 +816,14 @@ function build(options: A2Options, binding: BoardBinding) {
         if (matches.length > 0) {
           // Each was made for what its registrant could read when it matched: its links show what it may read now.
           const reader = await reads.readerOf(principal.access, matches.flatMap((match) => viewLinkedIds(match.event)))
-          return { matches: matches.map((match) => ({ ...match, event: viewedBy(match.event, reader) })) }
+          return {
+            matches: matches.map(({ until, event, ...match }) => ({
+              ...match,
+              // Counted when answering, from the end the board wrote when it leased it: never the end itself, never under 0.
+              lease_remaining_ms: Math.max(0, until - Date.now()),
+              event: viewedBy(event, reader),
+            })),
+          }
         }
         if (Date.now() >= deadline || signal.aborted) return { matches }
         await new Promise((resolve) => setTimeout(resolve, Math.min(pause, Math.max(0, deadline - Date.now()))))
@@ -825,8 +832,12 @@ function build(options: A2Options, binding: BoardBinding) {
     async ack(caller, { id, ...body }) {
       const { principal } = (await identityOf(caller))
       ownWatchers(principal)
-      const result = await ack(queueOf(principal.id) as unknown as QueueSession, id, body, { now: Date.now() })
+      const result = await ack(queueOf(principal.id) as unknown as QueueSession, id, body, { now: Date.now(), caller: 'watcher' })
       if (result === 'gone') throw notFound(`no match ${id} is waiting for this token`, 'no_match')
+      // Two acks at once, or a repeat: the log took the first, so this one changes nothing.
+      if (result === 'consumed') throw new HttpError(409, 'ack_consumed', 'that match was already acked under this lease')
+      // The lease is still this match's and its end has come: an ack now would settle what a re-pull runs again.
+      if (result === 'expired') throw new HttpError(409, 'ack_grant_expired', 'that lease ran out before its ack: pull the match again')
       if (result === 'stale') throw new HttpError(409, 'stale_lease', 'that lease ran out, and the match was pulled again')
       return { ok: true }
     },
@@ -1144,7 +1155,7 @@ function build(options: A2Options, binding: BoardBinding) {
 
     async inboxAck(caller, { id, lease, error }) {
       const { principal } = (await needSync(caller, 'ack an inbox event', true))
-      const result = await ack(queueOf(principal.id) as unknown as QueueSession, id, { lease, error }, { now: Date.now() })
+      const result = await ack(queueOf(principal.id) as unknown as QueueSession, id, { lease, error }, { now: Date.now(), caller: 'inbox' })
       if (result === 'gone') throw notFound(`no inbox event ${id} is waiting for this token`, 'no_item')
       if (result === 'stale') throw new HttpError(409, 'stale_lease', 'that lease ran out, and the event was pulled again')
       return { ok: true }

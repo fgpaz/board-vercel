@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { A2Error, idempotentId, reducer, type ContractEvent } from 'experimental-a2'
+import { idempotentId, reducer, type ContractEvent } from 'experimental-a2'
 import type { BoardEventView, MatchView } from '../api/routes.ts'
 import { watchContract, type WatchEvents } from '../contract/contract.ts'
 import type { Access } from './access.ts'
@@ -114,8 +114,10 @@ type WatchInput = { type: string; id?: string; payload: unknown }
 
 /** The parts of an A2 session of the watch contract that the queue uses. */
 export type QueueSession = {
-  state(r: typeof queueReducer): Promise<{ state: QueueState }>
-  append(...events: WatchInput[]): Promise<unknown>
+  state(r: typeof queueReducer, options?: { through: 'latest' }): Promise<{ state: QueueState; index: number }>
+  append: { (...events: WatchInput[]): Promise<unknown>; ifLastIndex(index: number, ...events: WatchInput[]): Promise<unknown> }
+  /** The session's log, oldest first: a consumed ack outlives the queue entry it took away. */
+  history(): Promise<ContractEvent<WatchEvents>[]>
 }
 
 const describe = (error: unknown) => ((error instanceof Error ? error.message : String(error)) || 'unknown error').slice(0, 500)
@@ -130,25 +132,23 @@ function readable(access: Access, event: unknown, queue: string) {
   return channel === undefined ? access.readsAll : access.readable(channel)
 }
 
-/** An append that holds an event ID already in the log: another pull's lease. */
-const taken = (error: unknown) => error instanceof A2Error && error.code === 'PARTIAL_DUPLICATE_BATCH'
-
 /** Whether a match is free to pull now: no one holds it, and its wait after an error is over. A lease or wait whose time has passed counts as over. */
 const free = (found: Pending, now: number) => !(found.lease && found.lease.until > now) && !(found.retryAt !== null && found.retryAt > now)
 
-/** One item a pull leased: what was queued, and the lease its ack names. */
-export type Leased = { id: string; queue: string; thread: string; event: unknown; lease: string; attempt: number }
+/** One item a pull leased: what was queued, the lease its ack names, and when that lease ends. */
+export type Leased = { id: string; queue: string; thread: string; event: unknown; lease: string; attempt: number; until: number }
 
 /**
  * Hands out what the registrant's watchers and sync may run now: each queue's oldest match, if it's
- * free, leased to this pull. The inbox's queues are `pullInbox`'s.
+ * free, leased to this pull. The inbox's queues are `pullInbox`'s. Its `until` is the lease's end as
+ * the board wrote it: what's left of the lease is worked out when the answer goes out, not here.
  */
 export async function pull(
   session: QueueSession,
   options: { access: Access; limit: number; now: number },
-): Promise<MatchView[]> {
+): Promise<(MatchView & { until: number })[]> {
   const leased = await lease(session, { ...options, queues: (queue) => !queue.startsWith('@inbox:'), visible: (event, queue) => readable(options.access, event, queue) })
-  return leased.map(({ id, queue, thread, lease, attempt, event }) => ({ id, watcher: queue, thread, lease, attempt, event: event as BoardEventView }))
+  return leased.map(({ id, queue, thread, lease, attempt, until, event }) => ({ id, watcher: queue, thread, lease, attempt, until, event: event as BoardEventView }))
 }
 
 /**
@@ -162,21 +162,23 @@ export function pullInbox(session: QueueSession, key: string, options: { access:
 
 /**
  * Leases what's free in the queues `queues` picks: each one's oldest item, which `visible` says
- * its registrant may still have. What the pull changes goes in one append, and one read after
- * tells which leases are this pull's: two pulls at once derive the same lease ID for a try, and
- * only one lands.
+ * its registrant may still have. A conditional append fences the state used to build the batch;
+ * if the head moves, the whole selection is read and validated again.
  */
 async function lease(
   session: QueueSession,
   options: { limit: number; now: number; queues: (queue: string) => boolean; visible: (event: unknown, queue: string) => boolean },
 ): Promise<Leased[]> {
-  const { state } = await session.state(queueReducer)
+  const started = Date.now()
+  for (;;) {
+  const { state, index } = await session.state(queueReducer, { through: 'latest' })
+  const now = options.now + Math.max(0, Date.now() - started)
   const events: WatchInput[] = []
-  const offered: { head: Pending; lease: string; attempt: number }[] = []
+  const offered: { head: Pending; lease: string; attempt: number; until: number }[] = []
   for (const ids of Object.values(state.queues)) {
     if (offered.length >= options.limit) break
     const head = state.pending[ids[0]!]!
-    if (!options.queues(head.queue) || !free(head, options.now)) continue
+    if (!options.queues(head.queue) || !free(head, now)) continue
     let attempts = head.attempts
     if (head.lease) {
       // It ran out before a sweep said so: a try that didn't finish.
@@ -192,52 +194,102 @@ async function lease(
       continue
     }
     const lease = randomBytes(16).toString('hex')
+    const until = now + LEASE_MS
     events.push({
       type: 'watch.leased',
       id: await idempotentId('board-lease', head.id, String(attempts)),
-      payload: { matched: head.id, lease, until: options.now + LEASE_MS },
+      payload: { matched: head.id, lease, until },
     })
-    offered.push({ head, lease, attempt: attempts })
+    offered.push({ head, lease, attempt: attempts, until })
   }
   if (events.length === 0) return []
-  // Another pull leased one of these first: the rest land one at a time, and its lease stays.
-  await session.append(...events).catch(async (error: unknown) => {
-    if (!taken(error)) throw error
-    for (const event of events) await session.append(event).catch((one: unknown) => { if (!taken(one)) throw one })
-  })
+  try {
+    await session.append.ifLastIndex(index, ...events)
+  } catch (error) {
+    if (headMoved(error)) continue
+    throw error
+  }
   if (offered.length === 0) return []
   const { state: after } = await session.state(queueReducer)
   const handed = offered.filter(({ head, lease }) => after.pending[head.id]?.lease?.id === lease)
-  return handed.map(({ head, lease, attempt }) => ({ id: head.id, queue: head.queue, thread: head.thread, lease, attempt, event: head.event }))
+  return handed.map(({ head, lease, attempt, until }) => ({ id: head.id, queue: head.queue, thread: head.thread, lease, attempt, until, event: head.event }))
+  }
 }
 
-/** Records how a pulled match went: done, skipped, or an error that waits, then tries again. */
+/**
+ * How an ack ended: done, or refused for a reason that changes nothing.
+ *
+ * - `gone`: no match of this token's queue is waiting under that ID (an unknown or another's).
+ * - `stale`: the match waits under another lease: a re-pull replaced the one the ack names.
+ * - `expired`: the lease the ack names is the match's, and its end, as the board wrote it, has come.
+ * - `consumed`: a done ack under that lease is already in the log, and it took the match away.
+ */
+export type AckResult = 'acked' | 'gone' | 'stale' | 'expired' | 'consumed'
+
+/**
+ * Records how a pulled match went: done, skipped, or an error that waits, then tries again.
+ *
+ * `caller` says which route is acking. A watcher's match also answers `expired` and `consumed`, and
+ * neither writes; sync's inbox keeps the answers it had. The conditional append fences the state
+ * used for admission; a changed head causes a fresh read and validation.
+ */
 export async function ack(
   session: QueueSession,
   id: string,
   body: { lease: string; error?: string | undefined; skip?: boolean | undefined },
-  options: { now: number },
-): Promise<'acked' | 'stale' | 'gone'> {
-  const { state } = await session.state(queueReducer)
+  options: { now: number; caller?: 'watcher' | 'inbox' },
+): Promise<AckResult> {
+  const watcher = options.caller !== 'inbox'
+  const started = Date.now()
+  for (;;) {
+  const { state, index } = await session.state(queueReducer, { through: 'latest' })
   const found = state.pending[id]
-  if (!found) return 'gone'
-  if (found.lease?.id !== body.lease) return 'stale'
-  if (body.skip) {
-    await session.append({ type: 'watch.skipped', payload: { matched: id, reason: 'its board skipped it' } })
-    return 'acked'
+  if (!found) {
+    // Gone because it was done, skipped, or given up on: only the log says which, and only done consumed it.
+    if (watcher && (await consumed(session, id, body.lease))) return 'consumed'
+    return 'gone'
   }
-  if (body.error === undefined) {
-    await session.append({ type: 'watch.acked', payload: { matched: id, lease: body.lease } })
-    return 'acked'
-  }
+  const held = found.lease
+  if (!held || held.id !== body.lease) return 'stale'
+  // The board wrote when this lease ends: an ack at that instant or later is too late, and changes nothing.
+  const now = options.now + Math.max(0, Date.now() - started)
+  if (watcher && held.until <= now) return 'expired'
   const attempts = found.attempts + 1
-  if (attempts >= MATCH_TRIES) {
-    await session.append({ type: 'watch.acked', payload: { matched: id, lease: body.lease, error: body.error } }, failure(found, body.error))
+  // A deterministic event ID would let A2 return an existing append before comparing the head.
+  // A competing ACK must reload the queue and return its rejection instead of that replay's success.
+  const events: WatchInput[] = body.skip
+    ? [{ type: 'watch.skipped', payload: { matched: id, reason: 'its board skipped it' } }]
+    : body.error === undefined
+      ? [{ type: 'watch.acked', payload: { matched: id, lease: body.lease } }]
+      : [{ type: 'watch.acked', payload: { matched: id, lease: body.lease, error: body.error, ...(attempts < MATCH_TRIES ? { retryAt: now + retryDelay(attempts) } : {}) } }, ...(attempts >= MATCH_TRIES ? [failure(found, body.error)] : [])]
+  if (watcher && held.until <= options.now + Math.max(0, Date.now() - started)) return 'expired'
+  try {
+    await session.append.ifLastIndex(index, ...events)
     return 'acked'
+  } catch (error) {
+    if (headMoved(error)) continue
+    throw error
   }
-  const retryAt = options.now + retryDelay(attempts)
-  await session.append({ type: 'watch.acked', payload: { matched: id, lease: body.lease, error: body.error, retryAt } })
-  return 'acked'
+  }
+}
+
+const headMoved = (error: unknown) => (error as { code?: unknown } | null)?.code === 'LAST_INDEX_MISMATCH'
+
+/**
+ * Whether the log says this lease already acked the match as done. A match's last event is its whole
+ * story: its ID can't be appended twice, a lease is used once, and nothing writes about a match again
+ * once it's done, skipped, or given up on. So the last event naming it decides, and an error, a skip,
+ * or a give-up is not a consumption.
+ */
+async function consumed(session: QueueSession, id: string, lease: string): Promise<boolean> {
+  const events = await session.history()
+  for (let at = events.length - 1; at >= 0; at--) {
+    const event = events[at]!
+    const payload = event.payload as { matched?: string; lease?: string; error?: string }
+    if (payload.matched !== id) continue
+    return event.type === 'watch.acked' && payload.lease === lease && payload.error === undefined
+  }
+  return false
 }
 
 /** Gives up on a match: `watch.failed`, said in the logs too. */

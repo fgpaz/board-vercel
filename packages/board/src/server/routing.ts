@@ -141,6 +141,24 @@ export async function readCapped(request: Request, max: number): Promise<Uint8Ar
   return body
 }
 
+// Declare only the conflicts these ACK routes actually return. Literal codes let clients project
+// the status and reason from the contract without exposing an arbitrary upstream error body.
+const ackConflict = (code: string, description: string) => ({
+  type: 'object', description, required: ['error'],
+  properties: { error: { type: 'object', required: ['code'], properties: { code: { type: 'string', const: code } } } },
+})
+const staleLease = ackConflict('stale_lease', 'The supplied lease is no longer current.')
+const ackResponses = (conflicts: ReturnType<typeof ackConflict>[]) => ({
+  '200': {
+    description: 'Acknowledgment recorded.',
+    content: { 'application/json': { schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean', const: true } } } } },
+  },
+  '409': {
+    description: 'Acknowledgment rejected without recording it.',
+    content: { 'application/json': { schema: { anyOf: conflicts } } },
+  },
+})
+
 export function openapi() {
   const paths: Record<string, Record<string, unknown>> = {}
   for (const [name, definition] of Object.entries(routes)) {
@@ -151,6 +169,12 @@ export function openapi() {
       operation.requestBody = {
         content: { 'application/json': { schema: z.toJSONSchema(definition.body, { io: 'input' }) } },
       }
+    if (name === 'ack') operation.responses = ackResponses([
+      staleLease,
+      ackConflict('ack_consumed', 'The match was already acknowledged under this lease.'),
+      ackConflict('ack_grant_expired', 'The lease expired before acknowledgment admission.'),
+    ])
+    if (name === 'inboxAck') operation.responses = ackResponses([staleLease])
     ;(paths[path] ??= {})[definition.method.toLowerCase()] = operation
   }
   return { openapi: '3.1.0', info: { title: 'board', version: VERSION }, paths }

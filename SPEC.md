@@ -436,8 +436,8 @@ routes its own way:
 | --- | --- |
 | `POST /watchers` | `{ watch, sync? }` or `{ path, branch?, watch, sync? }`: registers the caller's watchers and sync entries, replacing its last registration. Needs `read` somewhere, and `sync` somewhere for sync entries; at most 64 watchers (400 `too_many_watchers`), as the internal engine checks it, or as Vercel's API does. Without a `path` the caller pulls on its own. A `url` answers 501 `no_wake_by_url` on the internal engine, which wakes nothing, and 400 on Vercel's API, which wakes only paths. `path`, on a board whose discovery says `wake_by_path`, wakes the caller's own Vercel project there instead, through its Deployment Protection: the board takes the project and environment from the caller's token and finds the deployment, so a project can only register itself, and a caller that isn't a Vercel project (a person, say) gets 403 `not_a_project`. Production wakes its best production domain; a preview of a branch names its `branch`, and wakes that branch's latest ready preview; a preview with no branch (`vercel deploy`) wakes that deployment, and a custom environment its latest ready deployment, as the caller's token says. The board finds the deployment again for each wake-up. A board that can't find a project's deployments answers 501 `no_wake_by_path`. A registration answers `{ url: null }`, or `{ url: null, path, branch? }` |
 | `GET /watchers` | Every registration to `manage` in every channel, the caller's own to anyone else |
-| `GET /watchers/matches?limit&wait` | What the caller can run now, each leased to it for 5 minutes. `wait` holds the request up to 25 seconds for one |
-| `POST /watchers/matches/:id/ack` | `{ lease, error?, skip? }`: done, an error to try again, or a skip |
+| `GET /watchers/matches?limit&wait` | What the caller can run now, each leased to it for 5 minutes, with `lease_remaining_ms` counted when the board answers. `wait` holds the request up to 25 seconds for one |
+| `POST /watchers/matches/:id/ack` | `{ lease, error?, skip? }`: done, an error to try again, or a skip. A lease at or past its end answers 409 `ack_grant_expired`, and one already acked as done answers 409 `ack_consumed`; neither writes |
 
 | Route, on a deployment's board on `vercel()` | What |
 | --- | --- |
@@ -461,10 +461,14 @@ routes its own way:
   thread, of which only the oldest is handed out, so a thread's matches run in
   order. Pulling leases it (`watch.leased`, an ID derived from the match and
   its try, so two pulls at once lease it once); acking ends it
-  (`watch.acked`). What one pull changes is one append, and one read after it
-  tells which leases are its own. An error waits 1 second, doubling to 30,
-  before a pull hands it out again. A lease that runs out (`watch.expired`,
-  recorded by the next pull) counts as a try. After 5 tries it's `watch.failed`, and the thread goes on.
+  (`watch.acked`, under an ID derived from the match and the lease, so two
+  acks at once write one). An ack with the lease's end reached and no pull
+  since is refused (`ack_grant_expired`), and one whose done ack is already in
+  the log changes nothing (`ack_consumed`). What one pull changes is one
+  append, and one read after it tells which leases are its own. An error waits
+  1 second, doubling to 30, before a pull hands it out again. A lease that runs
+  out (`watch.expired`, recorded by the next pull) counts as a try. After 5
+  tries it's `watch.failed`, and the thread goes on.
   A pull drops what the registrant can't read anymore (`watch.skipped`).
 - **A deployment Vercel's API can't wake** (off Vercel, as on a dev server)
   registers with no `path` and pulls on its own from its first use, each pull
