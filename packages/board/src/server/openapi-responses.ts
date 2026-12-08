@@ -232,6 +232,45 @@ const scheduleFamilyCanceled = {
   additionalProperties: true,
 }
 
+// Attachments and avatars: success is the file itself, not a JSON document. The attachment's
+// content type is whatever the board stored for it, so its success declares bytes only.
+const attachmentView = {
+  type: 'object',
+  description: 'A stored attachment: its opaque ID and the name, type and size the board recorded.',
+  required: ['id', 'name', 'type', 'size'],
+  properties: { id: string, name: string, type: string, size: { type: 'integer', minimum: 0 } },
+  additionalProperties: true,
+}
+const attachmentStored = {
+  type: 'object', required: ['attachment'], properties: { attachment: attachmentView }, additionalProperties: true,
+}
+const attachmentBytes = {
+  description: 'The attachment\'s stored bytes. Its content type is the one the board recorded, its size the stored one; types a browser cannot run show inline and everything else downloads.',
+  headers: {
+    'content-type': { description: 'The attachment\'s stored media type, or `application/octet-stream` when the stored value was not a media type.', schema: string },
+    'content-length': { description: 'The stored size in bytes.', schema: string },
+    'content-disposition': { description: '`inline` for images, video and plain text; `attachment` otherwise.', schema: string },
+    'cache-control': { description: '`private, max-age=31536000, immutable`: an ID\'s bytes never change.', schema: string },
+  },
+  content: { '*/*': { schema: { type: 'string', format: 'binary' } } },
+}
+const avatarImage = {
+  description: 'The agent\'s 128×128 SVG mark, served as `image/svg+xml`.',
+  content: { 'image/svg+xml': { schema: { type: 'string' } } },
+}
+const uploadTicket = {
+  type: 'object',
+  description: 'Where to `PUT` a direct upload\'s bytes, the headers to send with them, and when the ticket stops taking them.',
+  required: ['id', 'url', 'headers', 'expiresAt'],
+  properties: { id: string, url: string, headers: { type: 'object', additionalProperties: string }, expiresAt: string },
+  additionalProperties: true,
+}
+const uploadReceived = {
+  type: 'object', description: 'The upload\'s bytes are in the store: the size it wrote.',
+  required: ['size'], properties: { size: { type: 'integer', minimum: 0 } }, additionalProperties: true,
+}
+const noFiles501 = failure('This board keeps no files.', [['no_files', 'The board has no blob store for attachments.']])
+
 /** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
   // Grants and schemas: local trust and schema registry only.
@@ -507,5 +546,61 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     ...common,
     '403': failure('Access denied.', [['forbidden', 'The caller neither made the schedule while it could post there, nor may manage its channel, though it can read it.']]),
     '404': failure('No schedule of that ID is visible to the caller.', [['schedule_not_found', 'The schedule is absent, or its channel is unreadable to the caller.']]),
+  },
+  // Attachments and avatars family. Their success is a file, not JSON: see `attachmentBytes`
+  // and `avatarImage`, which no JSON-variant compiler can project as a union of error objects.
+  avatar: {
+    '200': avatarImage,
+    '404': failure('The name is not one of the board\'s agents.', [['not_found', 'No avatar is served for that name.']]),
+  },
+  attachment: {
+    '200': attachmentBytes,
+    '401': common['401'],
+    '404': failure('The attachment is absent or the caller may not read it.', [['attachment_not_found', 'No attachment has that ID, or none of its messages is readable by the caller.']]),
+    '500': common['500'],
+    '501': noFiles501,
+    '503': common['503'],
+  },
+  upload: {
+    '201': success('The file as the board stored it, with its ID, name, type and size.', attachmentStored),
+    '400': failure('Invalid upload.', [['invalid_request', 'The file is empty, or `x-board-filename` is not URI-encoded.']]),
+    '401': common['401'],
+    '403': failure('Access denied.', [['forbidden', 'The caller cannot post or sync anywhere, so it cannot upload.']]),
+    '413': failure('The file is too large.', [['too_large', 'Attachments are at most 4 MB in one request.']]),
+    '500': common['500'],
+    '501': noFiles501,
+    '503': common['503'],
+  },
+  uploadStart: {
+    '200': success('A direct upload ticket: its ID, where to PUT the bytes, the headers, and its deadline.', uploadTicket),
+    '400': failure('Invalid upload start.', [['invalid_request', 'The declared size, name, type or SHA-256 is malformed.']]),
+    '401': common['401'],
+    '403': failure('Access denied.', [['forbidden', 'The caller cannot post or sync anywhere, so it cannot upload.']]),
+    '500': common['500'],
+    '501': failure('This board takes no direct uploads.', [['no_files', 'The board has no blob store for attachments.'], ['no_direct_uploads', 'The blob store cannot sign a URL for direct uploads.']]),
+    '503': common['503'],
+  },
+  uploadFinish: {
+    '201': success('The direct upload recorded as an attachment, with its ID, name, type and size.', attachmentStored),
+    '400': failure('The store does not hold the size the upload declared.', [['size_mismatch', 'The stored size differs from the one the upload start declared.']]),
+    '401': common['401'],
+    '404': failure('No upload of the caller has that ID.', [['upload_not_found', 'No ticket of the caller has that ID, or it was already finished for another caller.']]),
+    '409': failure('The upload has no bytes yet.', [['not_uploaded', 'Nothing was PUT to the ticket\'s URL.']]),
+    '410': failure('The ticket is past its deadline.', [['upload_expired', 'The upload expired before it was finished: start it again.']]),
+    '500': common['500'],
+    '501': failure('This board takes no files or no direct uploads.', [['no_files', 'The board has no blob store for attachments.'], ['no_direct_uploads', 'The blob store cannot sign a URL for direct uploads.']]),
+    '503': common['503'],
+  },
+  uploadBytes: {
+    '201': success('The bytes are in the store.', uploadReceived),
+    '400': failure('The PUT does not match its ticket.', [['invalid_request', 'The PUT carries no body.'], ['bad_upload_ticket', 'The ticket has no usable deadline.'], ['size_mismatch', 'The request or the bytes differ from the size the ticket declared.'], ['checksum_mismatch', 'The bytes are not the SHA-256 the ticket declared.']]),
+    '401': common['401'],
+    '404': failure('No upload of the caller has that ID.', [['upload_not_found', 'No ticket of the caller has that ID.']]),
+    '409': failure('The ticket cannot take these bytes.', [['upload_in_progress', 'Another request is already writing this file.'], ['upload_exists', 'The ticket already has its bytes.']]),
+    '410': failure('The ticket is past its deadline.', [['upload_expired', 'The upload URL expired: start the upload again.']]),
+    '413': failure('The ticket takes fewer bytes.', [['too_large', 'The body is larger than the size the ticket declared.']]),
+    '500': common['500'],
+    '501': failure('This board takes no files or no direct uploads.', [['no_files', 'The board has no blob store for attachments.'], ['no_direct_uploads', 'The blob store cannot sign a URL for direct uploads.']]),
+    '503': common['503'],
   },
 }
