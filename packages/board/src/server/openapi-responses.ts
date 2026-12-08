@@ -52,6 +52,39 @@ const common400 = [
   ['invalid_profile', 'Invalid profile header.'],
   ['invalid_scope', 'Invalid or obsolete scope header.'],
 ] as const
+const via = {
+  type: 'object', description: 'Who a profiled actor acts through.', required: ['name', 'environment'],
+  properties: { name: string, environment: nullableString }, additionalProperties: true,
+}
+const me = {
+  type: 'object', description: 'The caller this board verified: its actor, its principal, and what it may do.',
+  required: ['actor', 'principal', 'kind', 'handle', 'name', 'avatar', 'profile', 'expiresAt', 'can'],
+  properties: {
+    actor: string, principal: string, kind: { type: 'string', enum: ['person', 'agent', 'deployment', 'workflow', 'external'] },
+    handle: string, name: string, avatar: nullableString, profile: nullableString, via,
+    expiresAt: nullableString,
+    can: { type: 'object', description: 'The permissions of each channel pattern the caller may act on, implications included.', additionalProperties: { type: 'array', items: { type: 'string', enum: ['read', 'post', 'react', 'label', 'sync', 'manage'] } } },
+  },
+  additionalProperties: true,
+}
+const watcher = { type: 'object', required: ['tail'], properties: { tail: string }, additionalProperties: true }
+const syncEntry = { type: 'object', required: ['key', 'platform'], properties: { key: string, platform: string }, additionalProperties: true }
+const registration = {
+  anyOf: [
+    {
+      description: 'A registration this board wakes at its own URL.',
+      type: 'object', required: ['owner', 'watch', 'sync', 'hash', 'url'],
+      properties: { owner: string, watch: { type: 'object', additionalProperties: watcher }, sync: { type: 'array', items: syncEntry }, hash: string, url: string },
+      additionalProperties: true,
+    },
+    {
+      description: 'A registration that pulls its matches, or that a board woken by path holds on its own project.',
+      type: 'object', required: ['owner', 'watch', 'sync', 'hash', 'url'],
+      properties: { owner: string, watch: { type: 'object', additionalProperties: watcher }, sync: { type: 'array', items: syncEntry }, hash: string, url: { type: 'null' }, path: string, branch: nullableString },
+      additionalProperties: true,
+    },
+  ],
+}
 const common = {
   '401': failure('Authentication rejected.', [['unauthorized', 'No recognized credential.']]),
   '403': failure('Access denied.', [['forbidden', 'The caller lacks the required grant or permission.']]),
@@ -59,8 +92,25 @@ const common = {
   '503': failure('Store temporarily unavailable.', [['unavailable', 'The store is unavailable or a conditional write could not settle.']]),
 }
 
-/** Only the three inventoried operations have responses; all other routes remain unchanged. */
+/** Only the inventoried operations have responses; all other routes remain unchanged. */
 export const localResponses: Record<string, Record<string, unknown>> = {
+  me: {
+    '200': success('The caller this board verified, and what it may do.', me),
+    '400': failure('Invalid query or headers.', common400),
+    ...common,
+  },
+  watchers: {
+    '200': success('Every registration for a caller that may manage everywhere, otherwise only the caller\'s own.', { type: 'object', required: ['watchers'], properties: { watchers: { type: 'array', items: registration } } }),
+    '400': failure('Invalid headers.', [['invalid_profile', 'Invalid profile header.'], ['invalid_scope', 'Invalid or obsolete scope header.']]),
+    ...common,
+  },
+  register: {
+    '200': success('The registration as this board now holds it, unchanged by a repeat that changes nothing.', registration),
+    '400': failure('Invalid registration.', [...common400, ['too_many_watchers', 'A registration holds more watchers than this board keeps.'], ['bad_watcher', 'A watcher ID or its spec is malformed.']]),
+    ...common,
+    '409': failure('The registration conflicts with current state.', [['sync_key_taken', 'A sync entry names a key this board\'s own sync holds.']]),
+    '501': failure('This board wakes nothing.', [['no_wake_by_path', 'A wake-by-path registration is refused: pull the matches instead.'], ['no_wake_by_url', 'A wake-by-url registration is refused: pull the matches instead.']]),
+  },
   post: {
     '201': success('Message posted, including an idempotent retry.', { type: 'object', required: ['message'], properties: { message, mentions }, additionalProperties: true }),
     '400': failure('Invalid post.', [...common400, ['text_too_long', 'Message text exceeds the limit.'], ['reserved_label', 'A board-owned label was supplied.'], ['invalid_block', 'A structured block is malformed or fails its schema.'], ['schema_not_found', 'A structured block names an unknown schema.'], ['invalid_after', 'The after reference is invalid for this post.']]),
