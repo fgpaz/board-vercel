@@ -611,7 +611,8 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
       // A claim whose lease ran out still wears `claimed`: what's ready is looked for among both.
       const states: readonly TaskState[] | null = wanted === 'all' ? null : wanted === 'open' ? OPEN_TASK_STATES : wanted === 'ready' ? ['ready', 'claimed'] : [wanted]
       const base = toMessageFilter({ ...(query.channel !== undefined ? { channel: query.channel } : {}), ...(query.by !== undefined ? { by: query.by } : {}), ...(query.label ? { label: query.label } : {}) }, { me: { id: actor.id, handle: actor.handle }, actors, access: principal.access })
-      const { filter, through } = await within({ ...base, labels: [...(base.labels ?? []), { key: TASK_LABEL, values: states }] }, principal.access, 'read')
+      const { filter: authorized, through } = await within({ ...base, labels: [...(base.labels ?? []), { key: TASK_LABEL, values: states }] }, principal.access, 'read')
+      const filter = query.to === undefined ? authorized : { ...authorized, labels: [...(authorized.labels ?? []), { key: 'to', values: [query.to] }] }
       const owners = query.owner === undefined ? null : await named(query.owner)
       const assignees = query.for === undefined ? null : await named(query.for)
       // A ref that names nothing here is no task's prerequisite.
@@ -624,33 +625,52 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
         (needed === null || task.needs.includes(needed))
       const limit = query.limit ?? 50
       const found: ThreadSummary[] = []
+      // A recipient's all-state listing has two ordered phases. Its opaque cursor retains
+      // the phase; ordinary decimal cursors remain accepted as an open-phase starting point.
+      const phased = query.to !== undefined && wanted === 'all' && !query.latest
+      let phase: 'open' | 'closed' = 'open'
       let last = 0
       if (query.after !== undefined) {
-        const at = indexOf(query.after)
+        const tagged = phased ? /^(open|closed):(\d+)$/.exec(query.after) : null
+        if (tagged) phase = tagged[1] as 'open' | 'closed'
+        const at = indexOf(tagged ? tagged[2]! : query.after)
         if (at === null) throw badRequest(`${query.after} isn't a cursor or a message ID on this board`, 'invalid_cursor')
         last = at
       }
       let position = await ctx.reads.position()
-      // A reader of no channel has nothing to look for. A page that fills picks up after the last root it looked at.
-      scan: for (let more = filter.channels?.length !== 0; more; ) {
-        const page = await ctx.reads.roots(filter, { after: last, limit: PAGE })
-        position = page.position
-        more = page.threads.length === PAGE
-        for (const thread of page.threads) {
-          last = thread.root.id
-          if (thread.root.task && matches(thread.root as Root)) found.push(thread)
-          if (!query.latest && found.length === limit) break scan
+      // Scan each complete state partition before moving to the next, never sorting a truncated page.
+      scan: for (;;) {
+        const partition = phased ? { ...filter, labels: [...(filter.labels ?? []), { key: TASK_LABEL, values: phase === 'open' ? OPEN_TASK_STATES : ['completed', 'failed', 'canceled'] }] } : filter
+        for (let more = partition.channels?.length !== 0; more; ) {
+          const page = await ctx.reads.roots(partition, { after: last, limit: PAGE })
+          position = page.position
+          more = page.threads.length === PAGE
+          for (const thread of page.threads) {
+            last = thread.root.id
+            if (thread.root.task && matches(thread.root as Root)) found.push(thread)
+            if (!query.latest && found.length === limit) break scan
+          }
         }
+        if (!phased || phase === 'closed') break
+        phase = 'closed'
+        last = 0
       }
       // Once it has read them all, the next read picks up at what the board has now.
       const cursor = !query.latest && found.length === limit ? last : Math.max(last, Math.min(position, through))
       // The last active: a sort keeps ties as they came, in the order they were made.
       const activeAt = (t: ThreadSummary) => (t.last ?? t.root).createdAt
-      const kept = query.latest ? found.sort((a, b) => activeAt(a).localeCompare(activeAt(b))).slice(-limit) : found
+      const kept = query.latest
+        ? query.to !== undefined && wanted === 'all'
+          ? found.sort((a, b) => {
+              const open = (t: ThreadSummary) => OPEN_TASK_STATES.includes(t.root.task!.state as (typeof OPEN_TASK_STATES)[number])
+              return Number(open(b)) - Number(open(a)) || activeAt(b).localeCompare(activeAt(a))
+            }).slice(0, limit)
+          : found.sort((a, b) => activeAt(a).localeCompare(activeAt(b))).slice(-limit)
+        : found
       const reader = await ctx.reads.reader(principal.access, kept.flatMap((t) => (t.last ? [t.root, t.last] : [t.root])))
       return {
         tasks: kept.map((t) => ({ message: view(t.root, actors, reader), replies: t.replies, last: t.last && view(t.last, actors, reader) })),
-        cursor: ref(cursor),
+        cursor: phased ? `${phase}:${cursor}` : ref(cursor),
       }
     },
 

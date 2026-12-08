@@ -533,7 +533,7 @@ function build(options: A2Options, binding: BoardBinding) {
       const { state: actors } = await session.state(actorsReducer)
       const { filter, through } = await readable({ channel: { path: query.channel, subtree: false } }, principal.access)
       const limit = query.limit ?? 50
-      const { messages, position } = await reads.messages(filter, {
+      const { messages, position } = await reads.messages(query.to === undefined ? filter : { ...filter, labels: [...(filter.labels ?? []), { key: 'to', values: [query.to] }] }, {
         ...(query.after !== undefined ? { after: cursorAt(query.after) } : {}),
         limit,
       })
