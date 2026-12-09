@@ -1,17 +1,27 @@
-// Delivery state for the real-board notices bank (#14661). It owns only what the notices port
-// needs to answer pull/confirm durably: assignment by Board message ID + destination, attempts
-// and their receipt digests, and the one confirmation. It never stores a message body, a receipt
-// value, an actor, a channel label or any other content: the message is read again from Board's
-// own API by ID whenever an attempt is issued or confirmed.
+// Durable delivery state for notices v1 (#14661). Board owns this store; the isolated bank reuses
+// it instead of keeping a copy. It owns only what the notices port needs to answer pull/confirm
+// durably: assignment by Board message ID + destination, attempts and their receipt digests, and
+// the one confirmation. It never stores a message body, a receipt value, an actor, a channel label
+// or any other content: the message is read again from Board's own API by ID whenever an attempt
+// is issued or confirmed.
 //
-// This is the bank's own SQLite file under its throwaway directory. It is not Board's database,
-// no code of src/ imports it, and Board's SQL is never read or written here. A2 sessions were not
-// used because notices delivery state is not a Board contract event; adding one is a product
-// decision outside this bank.
+// The file lives under Board's data directory in its own subdirectory, never inside Board's own
+// `local.db` and never in one of its tables. Nothing here reads or writes Board's SQL. A2 sessions
+// were not used because notices delivery state is not a Board contract event; adding one is a
+// product decision outside this store.
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+
+/** The store's own directory under Board's dataDir: never Board's `local.db` or any of its tables. */
+export const NOTICES_V1_STORE_DIR = 'notices-v1'
+
+/** The one file this store opens. */
+export const NOTICES_V1_STORE_FILE = 'delivery.sqlite'
+
+/** The Board-owned path for the notices delivery state under a Board dataDir. */
+export const noticesV1StorePath = (dataDir) => join(dataDir, NOTICES_V1_STORE_DIR, NOTICES_V1_STORE_FILE)
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS deliveries (

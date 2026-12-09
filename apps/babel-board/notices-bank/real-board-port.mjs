@@ -14,7 +14,7 @@
 // the current attempt's receipt, re-reads the same Board message, and records the acceptance once.
 import { randomBytes } from 'node:crypto'
 import { NoticesV1Denied, NoticesV1Unavailable } from '../src/notices-v1/adapter.mjs'
-import { deliveryIdOf, digestOf } from './delivery-store.mjs'
+import { deliveryIdOf, digestOf } from '../src/notices-v1/delivery-store.mjs'
 
 const TEXT_MAX = 8192
 const KINDS = new Set(['request', 'question', 'urgent', 'decision', 'result'])

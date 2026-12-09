@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { createNoticesV1 } from '../src/notices-v1/adapter.mjs'
 import { noticesV1Descriptor, noticesV1OpenApi } from '../src/notices-v1/descriptor.mjs'
-import { createDeliveryStore } from './delivery-store.mjs'
+import { createDeliveryStore } from '../src/notices-v1/delivery-store.mjs'
 import { realBoardPort } from './real-board-port.mjs'
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'))
