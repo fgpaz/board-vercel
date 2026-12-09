@@ -20,7 +20,9 @@ links:
       role: behavior
     - path: apps/babel-board/notices-bank/real-board-port.mjs
       role: behavior
-    - path: apps/babel-board/notices-bank/delivery-store.mjs
+    - path: apps/babel-board/src/notices-v1/delivery-store.mjs
+      role: behavior
+    - path: apps/babel-board/src/notices-v1/canary-port.mjs
       role: behavior
 ---
 # Frontera HTTP y descriptor versionado del canal de avisos v1
@@ -31,8 +33,9 @@ Un adaptador con dos operaciones `POST` y su descriptor versionado, según la fo
 mi-mcp en `canal-avisos-v1.md` (#12371, decisión #692): `pull` expide recibo y lease, `confirm`
 liquida lo que el consumidor ya aceptó. No hay `GET`, ni otro buzón, ni webhook saliente, ni
 compatibilidad con watchers: Board conserva su cola, su orden, sus reintentos y su política de
-leasing. La pieza está implementada y medida, pero **no está montada en `src/server.mjs`**: la
-integración al runtime vivo es un paso posterior y no forma parte de este contrato.
+leasing. La pieza está implementada y medida; la cola/admisión general sigue sin montar en
+`src/server.mjs`. El único montaje vivo es el canario de un mensaje, apagado por defecto y descrito
+en [Canario de avisos v1](./TECH-BOARD-AVISOS-V1-CANARIO.md).
 
 La base del cambio es `1f4cbbf7`; el candidato aceptado en banco es `a3d4f89f` (#12371, #14838).
 La frontera valida la forma y los límites antes de entregar; no decide a quién ni qué entregar.
@@ -114,6 +117,62 @@ El recibo se liga al principal y a este intento; la reentrega conserva el `deliv
 cambie el recibo. El montaje es cerrado: sin autenticador o sin las dos funciones del puerto, la
 frontera no se construye (`NoticesV1Closed`) y no queda media ruta abierta.
 
+## Puerto durable de canario
+
+`apps/babel-board/src/notices-v1/canary-port.mjs` implementa el puerto `pull`/`confirm` para un
+único aviso de canario. Es fijo por construcción y no acepta ninguno de esos datos desde la
+petición. Su montaje vivo —una sola ruta por operación, apagado por defecto— está en
+[Canario de avisos v1](./TECH-BOARD-AVISOS-V1-CANARIO.md).
+
+```js
+createCanaryNoticePort({
+  messageId,     // entero positivo: el único ID de mensaje de Board
+  channel,       // canal exacto del canario
+  destination,   // destino exacto (referencia de sesión, no dirección de red)
+  principal,     // el único principal verificado que puede usar el puerto
+  store,         // createDeliveryStore(noticesV1StorePath(dataDir))
+  readMessage,   // async (id) => mensaje persistido de Board o null; único acceso de lectura
+  leaseMs = 60_000,
+  now = () => Date.now(),
+})
+  -> { pull, confirm, stats, deliveryId }
+```
+
+No hay barrido de página, ni suscripción, ni watcher, ni fallback a otro ID, canal o mensaje. Un
+`pull` lee ese mensaje por ID y devuelve como máximo un ítem; un `confirm` vuelve a leerlo antes de
+registrar la primera aceptación. Un mensaje que no cumple la validación produce página vacía o
+`not_current`, nunca una entrega ni una confirmación. Otro principal recibe
+`NoticesV1Denied` (403); un fallo de lectura de Board recibe `NoticesV1Unavailable` (503).
+
+### Marker del canario
+
+El marker es explícito y fijo en el módulo (`CANARY_MARKER`); no es configurable ni se infiere:
+
+| Campo | Valor exigido |
+| --- | --- |
+| `message.id` | igual al `messageId` de composición |
+| `message.channel` | igual al `channel` de composición |
+| `message.deleted` | distinto de `true` |
+| `labels.to` | igual al `destination` de composición |
+| `labels.kind` | `note` exacto |
+| `labels.canary` | `notices-v1` exacto |
+| `message.text` | texto UTF-8 de hasta 8 192 bytes |
+
+La misma validación rige antes de emitir y antes de la primera confirmación. La repetición de un
+ACK ya registrado para el mismo `delivery_id`, principal y recibo responde `confirmed` desde el
+estado durable sin una lectura nueva. Un recibo vencido, reemplazado o ajeno, y un cuerpo que ya no
+coincide con su digest, no confirman.
+
+### Store Board-owned
+
+El estado de entrega vive en `apps/babel-board/src/notices-v1/delivery-store.mjs`, en un SQLite
+propio bajo el `dataDir` de Board (`notices-v1/delivery.sqlite`), separado de `local.db` y de sus
+tablas internas. Guarda la asignación por ID de mensaje y destino, los intentos con el digest del
+recibo y la única confirmación; nunca el cuerpo, el valor del recibo, el actor ni el canal. El
+`delivery_id` se deriva del ID de mensaje y el destino, así que es estable entre intentos. El banco
+aislado reutiliza ese mismo módulo (`../src/notices-v1/delivery-store.mjs`) en lugar de mantener una
+copia.
+
 ## Banco aislado
 
 `node apps/babel-board/notices-bank/runner.mjs` levanta un servidor HTTP real en `127.0.0.1`, con
@@ -148,6 +207,6 @@ ni una ruta webhook saliente.
 
 ## Fuera de alcance
 
-Integración en `server.mjs`, credenciales reales, producción, despliegue, canario y cualquier
-cambio de Traditore o del lector vivo. El banco no afirma la ACL real de Board ni sustituye la
-medición conjunta con el consumidor.
+Integración de la cola/admisión general en `server.mjs`, autenticación o grants nuevos, credenciales
+reales, producción, despliegue y cualquier cambio de Traditore o del lector vivo. El canario montado
+no sustituye la medición conjunta con el consumidor ni abre otra operación.

@@ -8,6 +8,7 @@ import { fsBlob, memoryBlob } from './blob.ts'
 import { HttpError } from './errors.ts'
 import { METHODS } from './routing.ts'
 import { localScheduler, type LocalScheduler } from '../scheduler/local.ts'
+import type { CanaryMessage, CanarySelector } from './reads.ts'
 import type { BoardStore } from '../store/types.ts'
 
 export type LocalOptions = {
@@ -26,12 +27,33 @@ export type LocalOptions = {
    * store's 4 MB limit.
    */
   publicUrl?: string
+  /**
+   * The one message a notices canary may read from this board: its exact ID, channel and
+   * destination, sealed here and immutable. It composes one narrow read of that message; there is
+   * no read by ID for a caller, no channel scan and no route. Absent, nothing is composed.
+   */
+  canaryNotice?: CanarySelector
+}
+
+/** `given`, checked once at construction: a positive message ID, a channel and a destination. */
+function canarySelectorOf(given: CanarySelector): CanarySelector {
+  const { messageId, channel, destination } = given
+  if (!Number.isSafeInteger(messageId) || messageId <= 0) throw new TypeError('canaryNotice.messageId must be a positive integer')
+  for (const [name, value] of [['channel', channel], ['destination', destination]] as const) {
+    if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) throw new TypeError(`canaryNotice.${name} must be a non-empty string`)
+  }
+  return Object.freeze({ messageId, channel, destination })
 }
 
 /** A board kept in this process. `close()` closes its file, once nothing uses it. */
 export type LocalBackend = Backend & {
   /** Stops its timers and closes the board's file. What was still to send doesn't, as after a restart. */
   close(): Promise<void>
+  /**
+   * The one canary notice read this board was composed with, or null when it composed none: the
+   * exact message in the shape the notices port expects. It takes only a signal, never an ID.
+   */
+  canaryNotice(signal?: AbortSignal): Promise<CanaryMessage | null>
 }
 
 /** A board's name that is its own file's: lowercase letters, digits, `_`, and `-`, and no device name Windows keeps. */
@@ -71,6 +93,8 @@ function unwritable(error: unknown): string {
  */
 export function local(options: LocalOptions = {}): LocalBackend {
   const dir = resolve(options.dir ?? '.board')
+  // The selector is checked before anything serves, and never read again from outside.
+  const canaryNotice = options.canaryNotice === undefined ? undefined : canarySelectorOf(options.canaryNotice)
   let binding: BoardBinding | null = null
   let opening: Promise<{ backend: ReturnType<typeof a2>; store: BoardStore; scheduler: LocalScheduler; blob: ReturnType<typeof fsBlob>; stopSweep: () => Promise<void> }> | null = null
 
@@ -110,7 +134,7 @@ export function local(options: LocalOptions = {}): LocalBackend {
         if (timer) clearInterval(timer)
         await sweeping
       }
-      const backend = a2({ store, scheduler, blob })
+      const backend = a2({ store, scheduler, blob, ...(canaryNotice === undefined ? {} : { canary: canaryNotice }) })
       backend.bind(bound)
       return { backend, store, scheduler, blob, stopSweep }
     })()
@@ -133,6 +157,10 @@ export function local(options: LocalOptions = {}): LocalBackend {
     bind(given: BoardBinding) {
       if (binding) throw new Error('local: this backend already serves a board: create one local() per board()')
       binding = given
+    },
+    async canaryNotice(signal?: AbortSignal) {
+      const { backend } = await open()
+      return backend.canary === undefined ? null : backend.canary(signal)
     },
     async close() {
       const opened = opening

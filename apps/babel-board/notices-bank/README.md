@@ -45,7 +45,8 @@ La identidad de transporte no puede llamar las rutas normales de Board ni leer c
   `GET /messages/:id`), sólo lectura. No se leen ni escriben tablas de Board.
 - El canal, el destino y el principal de transporte son fijos. Se exige `labels.to` y un
   `labels.kind` habilitado; no se resuelve el coordinador de la raíz.
-- El estado de entrega vive en un SQLite propio del banco (`deliveryDb`). Guarda asignación,
+- El estado de entrega usa el store Board-owned `src/notices-v1/delivery-store.mjs` con un SQLite
+  propio del banco (`deliveryDb`), separado de `local.db`. Guarda asignación,
   intentos y la confirmación por ID; no guarda cuerpo, contenido ni valor del recibo.
 - El `delivery_id` deriva del ID del mensaje y del destino, así que es estable entre intentos. Cada
   `pull` emite un intento nuevo con un recibo nuevo. `confirm` acepta una sola vez el intento
