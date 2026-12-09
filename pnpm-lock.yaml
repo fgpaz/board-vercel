@@ -17,6 +17,12 @@ importers:
       '@vercel/board':
         specifier: workspace:*
         version: link:../../packages/board
+      ajv:
+        specifier: ^8.17.1
+        version: 8.17.1
+      ajv-formats:
+        specifier: 2.1.1
+        version: 2.1.1(ajv@8.17.1)
       jose:
         specifier: ^6.2.12
         version: 6.2.12

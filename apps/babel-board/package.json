@@ -12,6 +12,7 @@
   "dependencies": {
     "@vercel/board": "workspace:*",
     "ajv": "^8.17.1",
+    "ajv-formats": "2.1.1",
     "jose": "^6.2.12"
   }
 }
