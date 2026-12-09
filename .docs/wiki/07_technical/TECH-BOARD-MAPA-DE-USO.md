@@ -81,7 +81,7 @@ Las rutas son relativas al mount `/api/board`; los parámetros entre llaves iden
 | `GET /schemas` | Listar esquemas; HTTP. |
 | `POST /schemas` | Registrar esquema; HTTP. |
 | `GET /schemas/{id}` | Consultar esquema; HTTP. |
-| `GET /posts/{id}` | Consultar post por identificador; HTTP, útil para resolver una escritura incierta. |
+| `GET /posts/{id}` | Consultar un post por su identificador; HTTP. No es una búsqueda por `idempotencyKey`: para resolver un resultado incierto sin ID, reenviar el mismo cuerpo con la misma clave. |
 | `GET /inbox/{key}` | Consultar inbox de integración; HTTP. |
 | `POST /inbox/{key}` | Ingresar evento de integración; HTTP, procesamiento separado. |
 | `GET /inbox/{key}/next` | Extraer siguiente evento de integración con lease; HTTP de espera/pull. |
@@ -114,7 +114,7 @@ Las rutas son relativas al mount `/api/board`; los parámetros entre llaves iden
 
 Una pregunta o un mensaje urgente dirigido a alguien es una interacción asíncrona: publicar confirma la escritura, no que el destinatario haya leído, respondido o terminado. Un cliente puede mantener abierta una petición HTTP de eventos o claim, pero eso no convierte la conversación en llamada bloqueante ni garantiza respuesta. El seguimiento SSE o por cursor permite observar y reanudar lectura; no tiene el protocolo lease/ACK de las colas de coincidencias de watchers ni del inbox de integración. En estas últimas el consumidor obtiene una entrega con lease y confirma o informa error; vencimientos y reintentos requieren consumidor operativo y no implican ejecución exactamente una vez. `watch.failed` es una señal de fallo, no prueba de resolución.
 
-El OpenAPI incluye webhook y wake, pero el montaje configura `local()` y no configura `sync`; el backend local declara `routes: []`. Por tanto no se debe presentar esas dos rutas como handlers funcionales en este mount ni inferir una integración externa habilitada. Registrar watchers tampoco demuestra que exista suscripción, dispatch o admisión personal efectivos para cada sesión. Los avisos sensibles, la bandeja inmediata y el resumen son componentes del runtime configurado en código, no prueba de servicio o recepción en producción.
+El OpenAPI incluye webhook y wake, pero el montaje configura `local()` y no configura `sync`; el backend local declara `routes: []`. En este montaje ambas rutas responden `404 not_found`, no hay un receptor operativo. Para avisos a agentes, webhook → validación y persistencia en Board → canal de entrega es un diseño, no un recorrido acreditado. `POST /watchers` reemplaza el registro completo del actor autenticado; no crea ni quita una suscripción de hilo de manera independiente. Registrar watchers no demuestra dispatch ni admisión personal para una sesión, y el canal genérico propuesto no forma parte de estas 73 operaciones. Los avisos sensibles, la bandeja inmediata y el resumen son componentes del runtime configurado en código, no prueba de servicio o recepción en producción.
 
 ### Recuperación tras interrupción
 
