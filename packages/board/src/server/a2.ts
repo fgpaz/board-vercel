@@ -23,6 +23,7 @@ import { BoardError } from '../client/client.ts'
 import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, receiveDirectUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
 import { badRequest, duplicateId, forbidden, HttpError, notFound, textTooLong, toErrorResponse } from './errors.ts'
 import { compactView, eventView, foldEvent, indexOf, lastFeed, loadBefore, OWN_CODE, pollFeed, readableFilter, ref, toMessageFilter, verifiedRecord, view, viewedBy, viewLinkedIds, viaOfRecord } from './feed.ts'
+import { resolveByAlias, type ByWho } from './alias.ts'
 import { canaryReader, createReads, tablesConsumer, type CanaryRead, type CanarySelector } from './reads.ts'
 import { createdBy, createSchedules, type Schedule } from './schedules.ts'
 import { createTasks, taskLimits } from './tasks.ts'
@@ -557,8 +558,10 @@ function build(options: A2Options, binding: BoardBinding) {
     },
     async threads(caller, query) {
       const { principal, actor } = (await identityOf(caller))
-      const { state: actors } = await session.state(actorsReducer)
-      const { filter, through } = await readable(toMessageFilter(query, { me: { id: actor.id, handle: actor.handle }, actors, access: principal.access }), principal.access)
+      const [{ state: actors }, { state: channels }] = await Promise.all([session.state(actorsReducer), session.state(channelsReducer)])
+      // A `by` value that names no actor or handle may name a front the caller reads: resolved once, before the filter.
+      const by: ByWho | null = query.by !== undefined ? await resolveByAlias(query.by, { reads, access: principal.access, actors, channels: Object.keys(channels) }) : null
+      const { filter, through } = await readable(toMessageFilter(query, { me: { id: actor.id, handle: actor.handle }, actors, access: principal.access, by }), principal.access)
       const { threads, position, older } = await reads.threads(filter, {
         ...(query.after !== undefined ? { after: cursorAt(query.after) } : {}),
         ...(query.before !== undefined ? { before: olderAt(query.before) } : {}),
@@ -867,8 +870,10 @@ function build(options: A2Options, binding: BoardBinding) {
     async events(caller, query, signal) {
       const { principal, actor } = (await identityOf(caller))
       const after = query.after !== undefined ? cursorAt(query.after) : undefined
-      const { state: actors } = await session.state(actorsReducer)
-      const feed = { session, reads, after, filters: query, all: query.all ?? false, me: { id: actor.id, handle: actor.handle }, actors, access: principal.access }
+      const [{ state: actors }, { state: channels }] = await Promise.all([session.state(actorsReducer), session.state(channelsReducer)])
+      // A `by` value that names no actor or handle may name a front the caller reads: resolved once, before the feed is built, so `poll` and `last` share it.
+      const by: ByWho | null = query.by !== undefined ? await resolveByAlias(query.by, { reads, access: principal.access, actors, channels: Object.keys(channels) }) : null
+      const feed = { session, reads, after, filters: query, all: query.all ?? false, me: { id: actor.id, handle: actor.handle }, actors, access: principal.access, by }
       const { events, cursor } = query.last !== undefined ? await lastFeed(feed, query.last, signal) : await pollFeed(feed, (query.wait ?? 0) * 1000, signal)
       return { events, cursor: ref(cursor) }
     },

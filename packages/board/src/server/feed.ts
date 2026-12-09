@@ -17,6 +17,7 @@ import { concernedMessageId } from '../store/project.ts'
 import type { MessageFilter } from '../store/types.ts'
 import type { BoardSession } from './a2.ts'
 import type { BoardReads } from './reads.ts'
+import type { ByWho } from './alias.ts'
 
 export { concernedMessageId }
 
@@ -189,9 +190,11 @@ export function whoIs(value: string, actors: ActorsState): { actors: Set<string>
 /**
  * Who a `--by` value names. `me` is the caller's own actor and nobody else, as on Vercel's board:
  * not a person's agents, which their handle covers. It needs no record of them, so it holds for
- * someone who has yet to post. Anyone else is `whoIs`.
+ * someone who has yet to post. Anyone else is `whoIs`, unless a request resolved the value among
+ * the fronts it reads (`resolveByAlias`): that names one exact actor, and never a whole principal.
  */
-function authorOf(value: string, context: { me: Me | null; actors: ActorsState }): { actors: Set<string>; principals: Set<string> } {
+function authorOf(value: string, context: { me: Me | null; actors: ActorsState; by?: ByWho | null }): { actors: Set<string>; principals: Set<string> } {
+  if (context.by) return { actors: new Set(context.by.actors), principals: new Set(context.by.principals) }
   if (value === 'me' && context.me) return { actors: new Set([context.me.id]), principals: new Set() }
   return whoIs(value, context.actors)
 }
@@ -240,7 +243,7 @@ const hasLabel = (labels: Record<string, string>, [key, values]: LabelFilter) =>
  */
 export function compileFilter(
   filters: ParsedFilters,
-  context: { me: Me | null; actors: ActorsState; messages?: MessagesState; access: Access },
+  context: { me: Me | null; actors: ActorsState; messages?: MessagesState; access: Access; by?: ByWho | null },
 ): (message: Message | undefined) => boolean {
   const { access } = context
   const text = filters.text?.toLowerCase()
@@ -285,7 +288,7 @@ export function readableFilter(filter: MessageFilter, known: Iterable<string>, a
 }
 
 /** The filters as the tables take them: handles resolved to who they cover, mentions to the terms they match. */
-export function toMessageFilter(filters: ParsedFilters, context: { me: Me | null; actors: ActorsState; access: Access }): MessageFilter {
+export function toMessageFilter(filters: ParsedFilters, context: { me: Me | null; actors: ActorsState; access: Access; by?: ByWho | null }): MessageFilter {
   const out: MessageFilter = {}
   const channel = filters.channel
   if (channel !== undefined)
@@ -413,7 +416,7 @@ export class FeedProjection {
     this.reads = options.reads
     this.actors = options.actors
     this.access = options.access
-    this.match = compileFilter(options.filters, { me: options.me, actors: options.actors, messages: this.messages, access: options.access })
+    this.match = compileFilter(options.filters, { me: options.me, actors: options.actors, messages: this.messages, access: options.access, by: options.by })
     this.criteria = hasCriteria(options.filters)
     this.all = options.all
   }
@@ -499,6 +502,8 @@ export type FeedOptions = {
   actors: ActorsState
   /** What the subscriber may read; an open stream keeps what it had when it opened. */
   access: Access
+  /** The actor a `by` value resolved to among the fronts the subscriber reads, when it did. */
+  by?: ByWho | null
 }
 
 /** Where a feed starts: `after`, or the head when it's omitted or past it. */

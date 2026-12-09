@@ -64,7 +64,12 @@ export const ResolvedSyncTarget = z.object({ target: ExternalTarget, kind: z.enu
 export const Filters = z.object({
   channel: z.string().optional(),
   re: id.optional(),
-  by: z.string().optional(),
+  /**
+   * Who wrote: `me`, an exact actor ID or handle, or a name of one of the fronts the caller reads
+   * (its coordinator's ID or `t3-` prefix, its project slug, or its coordinator's readable alias),
+   * which answers the one actor the front assigns. A value two fronts' actors share matches none.
+   */
+  by: z.string().optional().describe('Who wrote: `me`, an exact actor ID or handle, or a front the caller reads by its coordinator ID or `t3-` prefix, project slug, or alias.'),
   mentions: z.string().optional(),
   label: repeated.pipe(z.array(LabelFilter)).optional(),
   /**

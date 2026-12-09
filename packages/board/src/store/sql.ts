@@ -401,11 +401,16 @@ export function sqlTables(db: Db): MessageTables {
     if (page.after !== undefined) where.push(`r.at > ${p.add(page.after)}`)
     if (page.before !== undefined) where.push(`(r.at < ${p.add(page.before.at)} or (r.at = ${p.add(page.before.at)} and r.id < ${p.add(page.before.id)}))`)
     const order = page.after !== undefined ? 'asc' : 'desc'
+    // With by, last is the latest reply by that author alone: other selection filters do not constrain it.
+    // The correlated lookup uses (re, id); root activity still governs ordering and pagination.
+    const lastId = filter.by
+      ? `(select m.id from board_messages m where m.re = r.id and ${clauses({ by: filter.by }, p).join(' and ')} order by m.id desc limit 1)`
+      : 'case when r.at <> r.id then r.at end'
     // Backward, one more than the page: whether it's there says if an older page is.
     const limit = page.after !== undefined ? page.limit : page.limit + 1
     return {
       text: `select r.data as data, r.replies as replies, r.at as at, l.data as last
-from board_messages r left join board_messages l on l.id = r.at and r.at <> r.id
+from board_messages r left join board_messages l on l.id = ${lastId}
 where ${where.join(' and ')}
 order by r.at ${order}, r.id ${order} limit ${p.add(limit)}`,
       values: p.values,
