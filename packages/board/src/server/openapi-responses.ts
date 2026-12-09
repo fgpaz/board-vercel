@@ -81,6 +81,47 @@ const threadView = {
   },
   additionalProperties: true,
 }
+const compactMessage = {
+  type: 'object',
+  description: 'CompactMessageView: a message\'s identity, channel, revision, timestamps, labels and, on a task root, its state; no text, author, mentions, attachments, links or blocks.',
+  required: ['id', 'channel', 'thread', 're', 'replyTo', 'labels', 'createdAt', 'editedAt', 'deleted', 'revision'],
+  properties: {
+    id: string, channel: string, thread: string, re: nullableString, replyTo: nullableString, labels: object,
+    createdAt: string, editedAt: nullableString, deleted: { type: 'boolean' }, revision: { type: 'integer' },
+    task: {
+      type: 'object', description: 'The task\'s state, owner, assignee and block, where the root is a task.',
+      required: ['state', 'owner', 'for', 'blocked'],
+      properties: { state: { type: 'string' }, owner: string, for: nullableString, blocked: { type: ['object', 'null'], additionalProperties: true } },
+      additionalProperties: true,
+    },
+  },
+  additionalProperties: true,
+}
+const compactSummary = {
+  type: 'object', required: ['message', 'replies', 'last'],
+  properties: { message: compactMessage, replies: { type: 'integer' }, last: { anyOf: [compactMessage, { type: 'null' }] } },
+  additionalProperties: true,
+}
+const compactThreadsPage = {
+  type: 'object', description: 'A compact `GET /threads` page: the same rows and cursors, each root and latest message projected.',
+  required: ['threads', 'cursor'],
+  properties: { threads: { type: 'array', items: compactSummary }, cursor: string, older: nullableString },
+  additionalProperties: true,
+}
+const compactThreadView = {
+  type: 'object', description: 'A compact `GET /messages/{id}` answer: only the message the ID names and its position cursor, with no replies or schedules.',
+  required: ['message', 'replies', 'cursor'],
+  properties: { message: compactMessage, replies: { type: 'array', items: compactMessage }, cursor: string },
+  additionalProperties: true,
+}
+const threadsPageView = {
+  description: 'Without `view`, the legacy page; with `view=compact`, the same page projected. A board that refuses compact, as Vercel\'s does, answers 501 `not_supported` instead.',
+  anyOf: [threadsPage, compactThreadsPage],
+}
+const threadViewView = {
+  description: 'Without `view`, the legacy thread; with `view=compact`, only the named message and its position cursor. `after` and `limit` with `view=compact` are 400 `invalid_request`, and a board that refuses compact answers 501 `not_supported`.',
+  anyOf: [threadView, compactThreadView],
+}
 const landed = { type: 'object', required: ['message'], properties: { message }, additionalProperties: true }
 const okTrue = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean', const: true } }, additionalProperties: true }
 const edited = { ...okTrue, properties: { ...okTrue.properties, mentions }, additionalProperties: true }
@@ -689,13 +730,13 @@ export const localResponses: Record<string, Record<string, unknown>> = {
     ...common,
   },
   threads: {
-    '200': success('Thread summaries by latest activity, and the cursors that page around them.', threadsPage),
+    '200': success('Thread summaries by latest activity, and the cursors that page around them; `view=compact` projects each root and latest message.', threadsPageView),
     '400': failure('Invalid query or headers.', [...common400, ['invalid_cursor', 'The before or after value is not a page or cursor on this board.']]),
     ...common,
   },
   message: {
-    '200': success('The message\'s thread: its root, the replies read and its pending schedules.', threadView),
-    '400': failure('Invalid query or headers.', common400),
+    '200': success('The message\'s thread: its root, the replies read and its pending schedules. With `view=compact`, only the named message and its position cursor.', threadViewView),
+    '400': failure('Invalid query or headers; a compact read takes no `after` or `limit`.', common400),
     ...common,
     '404': failure('The message is absent or hidden.', [['message_not_found', 'The message is absent or unreadable.']]),
   },

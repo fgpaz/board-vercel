@@ -13,7 +13,7 @@ import { type Actor, type ExternalCopy, type Message } from '../contract/folds.t
 import { importedHandle, shownName, userIdOf } from '../contract/profiles.ts'
 import { extractMentions, isEmail, replaceMentions } from '../contract/mentions.ts'
 import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX, IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, platformAvatar, RemoteWatcherId, type Labels } from '../contract/schemas.ts'
-import { CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type InboxEntry, type Me, type ScheduleView } from '../api/routes.ts'
+import { CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type InboxEntry, type Me, type ScheduleView, type ThreadsPage, type ThreadView } from '../api/routes.ts'
 import type { Protocol } from '../api/protocol.ts'
 import { FULL_ACCESS, parseCan, type Access, type Permission } from './access.ts'
 import { authenticates, type Granted } from './auth.ts'
@@ -22,7 +22,7 @@ import { SYNC, type Backend, type BackendRoute, type BoardBinding, type Caller, 
 import { BoardError } from '../client/client.ts'
 import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, receiveDirectUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
 import { badRequest, duplicateId, forbidden, HttpError, notFound, textTooLong, toErrorResponse } from './errors.ts'
-import { eventView, foldEvent, indexOf, lastFeed, loadBefore, OWN_CODE, pollFeed, readableFilter, ref, toMessageFilter, verifiedRecord, view, viewedBy, viewLinkedIds, viaOfRecord } from './feed.ts'
+import { compactView, eventView, foldEvent, indexOf, lastFeed, loadBefore, OWN_CODE, pollFeed, readableFilter, ref, toMessageFilter, verifiedRecord, view, viewedBy, viewLinkedIds, viaOfRecord } from './feed.ts'
 import { canaryReader, createReads, tablesConsumer, type CanaryRead, type CanarySelector } from './reads.ts'
 import { createdBy, createSchedules, type Schedule } from './schedules.ts'
 import { createTasks, taskLimits } from './tasks.ts'
@@ -564,18 +564,29 @@ function build(options: A2Options, binding: BoardBinding) {
         ...(query.before !== undefined ? { before: olderAt(query.before) } : {}),
         limit: query.limit ?? 50,
       })
-      const reader = await reads.reader(principal.access, threads.flatMap((t) => (t.last ? [t.root, t.last] : [t.root])))
+      const compact = query.view === 'compact'
+      // A compact read projects the same page: no actors, links or files are read for it.
+      const reader = compact ? null : await reads.reader(principal.access, threads.flatMap((t) => (t.last ? [t.root, t.last] : [t.root])))
       return {
-        threads: threads.map((t) => ({ message: view(t.root, actors, reader), replies: t.replies, last: t.last && view(t.last, actors, reader) })),
+        threads: threads.map((t) =>
+          compact
+            ? { message: compactView(t.root), replies: t.replies, last: t.last && compactView(t.last) }
+            : { message: view(t.root, actors, reader!), replies: t.replies, last: t.last && view(t.last, actors, reader!) },
+        ),
         cursor: ref(Math.min(position, through)),
         ...(older !== undefined ? { older: older && olderRef(older) } : {}),
-      }
+      } as unknown as ThreadsPage
     },
-    async message(caller, { id, after, limit }, signal) {
+    async message(caller, { id, after, limit, view: requested }, signal) {
       const { principal } = (await identityOf(caller))
       const at = messageAt(id)
       const message = await reads.message(at, signal)
       if (!message || !principal.access.readable(message.channel)) throw notFound(`message not found: #${at}`, 'message_not_found')
+      if (requested === 'compact') {
+        // The one message asked for, at its position: no thread read, no schedules, and no reply page to combine `after` or `limit` with.
+        if (after !== undefined || limit !== undefined) throw badRequest('a compact read answers one message: pass neither `after` nor `limit`', 'invalid_request')
+        return { message: compactView(message), replies: [], cursor: ref(at) } as unknown as ThreadView
+      }
       const [{ messages, cursor }, { state: actors }] = await Promise.all([reads.thread(message.re ?? message.id, signal), session.state(actorsReducer)])
       const [root, ...all] = messages
       // The replies after one of its messages, the first `limit` of them; or with no message, the newest.

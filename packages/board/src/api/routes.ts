@@ -113,12 +113,21 @@ export const ActorsQuery = z.strictObject({
 })
 
 /**
+ * The shape a reader asks for: left out, a message or thread as it always came; `compact`, only its identity,
+ * place, revision, timestamps, labels and a task's state, without its text, author, attachments, links or blocks.
+ * The local backend answers it; Vercel's refuses it with 501 `not_supported` before reading anything there.
+ */
+const View = z.enum(['compact'])
+
+/**
  * A thread read in part: the root, and of its replies the ones after one of its messages (`after`), `limit` of
- * them. With `after` they're the first after it, to read on from; without, the newest.
+ * them. With `after` they're the first after it, to read on from; without, the newest. `view=compact` answers only
+ * the message `id` names, with no replies: `after` and `limit` are then a 400.
  */
 export const ThreadQuery = z.strictObject({
   after: id.optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
+  view: View.optional(),
 })
 
 /** How many threads a read lists without a `limit`, and with one at most. */
@@ -133,6 +142,8 @@ export const ThreadsQuery = Filters.extend({
   after: Ref.optional(),
   before: z.string().min(1).max(1024).optional(),
   limit: z.coerce.number().int().min(1).max(THREADS_LIMIT_MAX).optional(),
+  /** `compact` projects each thread's root and latest message to what coordination reads: no text, author, links or files. */
+  view: View.optional(),
 }).refine((query) => query.before === undefined || query.after === undefined, {
   message: '`before` pages back from a page\'s `older`, and `after` reads forward: pass one',
   path: ['before'],
@@ -1167,8 +1178,25 @@ export type ThreadView = {
   /** The pending schedules that reply in this thread. Boards older than schedules leave it out. */
   schedules?: ScheduleView[]
 }
+/**
+ * A message with only what coordination reads: its identity, channel, revision, timestamps, labels and, on a task's
+ * root, its state. It leaves out text, author, mentions, attachments, links, blocks and enrichment.
+ */
+export type CompactMessageView = Pick<MessageView, 'id' | 'channel' | 'thread' | 're' | 'replyTo' | 'labels' | 'createdAt' | 'editedAt' | 'deleted' | 'revision'> & {
+  task?: Pick<TaskView, 'state' | 'owner' | 'for' | 'blocked'>
+}
+/** The compact reads' answer to `GET /messages/:id`: the one message asked for, and no replies. */
+export type CompactThreadView = { message: CompactMessageView; replies: CompactMessageView[]; cursor: string }
 /** A thread at a glance: its root, how many replies it has, and the latest one (null when none). Deleted replies don't count. */
 export type ThreadSummaryView = { message: MessageView; replies: number; last: MessageView | null }
+/** The compact read's thread summary: the same row, with its root and latest message projected. */
+export type CompactThreadSummaryView = { message: CompactMessageView; replies: number; last: CompactMessageView | null }
+export type CompactThreadsPage = {
+  threads: CompactThreadSummaryView[]
+  cursor: string
+  /** As `ThreadsPage.older`: the `before` for the threads last active before this page's. */
+  older?: string | null
+}
 export type ThreadsPage = {
   threads: ThreadSummaryView[]
   cursor: string

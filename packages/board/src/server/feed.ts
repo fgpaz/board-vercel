@@ -1,6 +1,6 @@
 import { carried } from './carried.ts'
 import type { z } from 'zod'
-import type { ActorView, Filters, LinkView, MessageView, BoardEventView, TaskView } from '../api/routes.ts'
+import type { ActorView, CompactMessageView, Filters, LinkView, MessageView, BoardEventView, TaskView } from '../api/routes.ts'
 import type { ParsedFilters } from '../api/routes.ts'
 import type { BoardEvent } from '../contract/events.ts'
 import type { Link } from '../contract/external.ts'
@@ -122,6 +122,26 @@ export function taskView(task: Task): TaskView {
     needs: needs.map(ref),
     claim: claim && { actor: claim.actor, until: claim.until },
     blocked: task.blocked && { ...task.blocked },
+  }
+}
+
+/**
+ * A message as a compact read shows it: its identity, place, revision, timestamps and labels, plus a task's state
+ * where it's a root. Text, author, mentions, attachments, links and blocks are left out, and no reader is needed.
+ */
+export function compactView(message: Message): CompactMessageView {
+  return {
+    id: ref(message.id),
+    channel: message.channel,
+    thread: message.thread,
+    re: message.re === null ? null : ref(message.re),
+    replyTo: message.replyTo === null ? null : ref(message.replyTo),
+    labels: { ...message.labels },
+    createdAt: message.createdAt,
+    editedAt: message.editedAt,
+    deleted: message.deleted,
+    revision: message.revision ?? message.id,
+    ...(message.task ? { task: { state: message.task.state, owner: message.task.owner, for: message.task.for, blocked: message.task.blocked && { ...message.task.blocked } } } : {}),
   }
 }
 

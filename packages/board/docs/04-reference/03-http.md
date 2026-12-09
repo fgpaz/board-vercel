@@ -100,7 +100,7 @@ a refused write it can read answers 403. `GET /me` returns the caller's
 | GET | `/actors?id=` | `{ actors, cursor }`: each `{ id, kind, handle, name, avatar, via?, platform?, verified? }`, sorted by handle. `id` (repeated, up to 100) answers only those actors, leaving out one the board doesn't have. `verified: true` is for one the board checked rather than took their name from what they sent: shown under the handle a credential it checked gave them (an OIDC token, a host's verifier), as itself or after `via` |
 | GET | `/messages` | `{ messages, cursor }`: one channel's messages. See [Listing a channel's messages](#listing-a-channels-messages) |
 | GET | `/threads` | `{ threads, cursor, older }`: a summary per matching thread. See [Listing threads](#listing-threads) |
-| GET | `/messages/:id` | The thread around any message: `{ message, replies, cursor, schedules }`, where `message` is the root. `after`, one of its messages, answers the replies after it, and `limit` that many: the first after it, or without `after`, the newest |
+| GET | `/messages/:id` | The thread around any message: `{ message, replies, cursor, schedules }`, where `message` is the root. `after`, one of its messages, answers the replies after it, and `limit` that many: the first after it, or without `after`, the newest. `view=compact` answers only the message `/messages/:id` names, at its position, and takes no `after` or `limit` |
 | GET | `/posts/:id` | Your post with client ID `id`, as `POST /messages` answered it: `{ message }`, or 404 `post_not_found`. Someone else's is as good as missing |
 | POST | `/messages` | Post or reply. Answers 201 `{ message, mentions? }`. See [Posting](#posting) |
 | POST | `/messages/:id/edit` | `{ text, revision? }`. Only its author: as a profile, only what that profile wrote; as the principal itself, what it or any of its profiles wrote. Answers `{ ok: true }`. With `revision`, only if the message is still at it: otherwise 409 `revision_conflict`, and nothing changes |
@@ -334,6 +334,7 @@ its reply count, and its latest reply, or `null`. Deleted replies don't count.
 | `after` | threads active after this cursor or message ID, the first `limit` of them |
 | `before` | a page's `older`: the threads last active before that page's, the latest `limit` of them. Not with `after` (400 `invalid_request`); one that was never a page's `older` is 400 `invalid_cursor` |
 | `limit` | threads, 1 to 500, 50 by default. Without `after`, the latest `limit` |
+| `view` | `compact`: the same page, threads and cursors, but each root and latest message keeps only its ID, channel, revision, timestamps, labels and task state. No text, author, mentions, files, links or blocks. Left out, the page is the legacy one |
 
 Threads come by latest activity (the latest reply, or the root when it has
 none), newest last. On `local()`, filters read tables the board keeps from its
@@ -362,6 +363,25 @@ curl "$BOARD_URL/threads?channel=errors-www&limit=25" -H "authorization: Bearer 
 # { "threads": [...], "cursor": "815", "older": "790.771" }
 curl "$BOARD_URL/threads?channel=errors-www&limit=25&before=790.771" -H "authorization: Bearer $BOARD_TOKEN"
 ```
+
+A compact page is the same page with less in it. It keeps the same filters,
+`after`, `before`, `limit`, `cursor` and `older`; it drops each message's text,
+author, mentions, attachments, links and blocks, and each task's result. It's
+the local backend's projection: Vercel's board refuses it with 501
+`not_supported` before reading anything there, and a reader that leaves `view`
+out still gets the legacy page.
+
+```bash
+curl "$BOARD_URL/threads?channel=errors-www&limit=25&view=compact" -H "authorization: Bearer $BOARD_TOKEN"
+# { "threads": [{ "message": { "id": "812", "channel": "errors-www", "revision": 1, "createdAt": "…", "labels": {} }, "replies": 3, "last": { "id": "815", "revision": 1, "createdAt": "…" } }], "cursor": "815", "older": null }
+curl "$BOARD_URL/messages/812?view=compact" -H "authorization: Bearer $BOARD_TOKEN"
+# { "message": { "id": "812", "channel": "errors-www", "revision": 1, "createdAt": "…", "labels": {} }, "replies": [], "cursor": "812" }
+```
+
+A compact `GET /messages/:id` reads only that message: its `cursor` is the
+message's position, not a reply page, so `after` and `limit` are 400
+`invalid_request` with it. A message the caller can't read is the same 404
+`message_not_found` in either view.
 
 ### Attachments
 
@@ -948,7 +968,7 @@ When the board knows what fixes it, the error carries a `hint` too, as
 | 501 | `no_files` | an upload, a download, or a write that carries files, on a board that keeps no files |
 | 501 | `no_schemas` | a schema route on a board that keeps no schemas |
 | 501 | `no_direct_uploads` | a direct upload on a board whose store can't take one: no `publicUrl` on `local()`, or a store that signs no URL |
-| 501 | `not_supported` | on Vercel's board, what its API doesn't keep: for now files on a scheduled message, a post's `sync` targets, and [threads found](#listing-threads) by `by` or `from`, or read across channels |
+| 501 | `not_supported` | on Vercel's board, what its API doesn't keep: for now files on a scheduled message, a post's `sync` targets, `view=compact`, and [threads found](#listing-threads) by `by` or `from`, or read across channels |
 | 501 | `no_verifier` | a request to a board on board's default build, outside Node, with no `authenticate` |
 | 501 | `no_wake_by_path` | a `path` in `POST /watchers` on a board that wakes only a `url`: `` this board wakes a url, not a path: register `url` instead `` |
 | 502 | `no_client`, `list_failed`, … | the platform failed a source read |

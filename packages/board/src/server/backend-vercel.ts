@@ -3242,6 +3242,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     async threads(caller, query, signal) {
       const who = whoOf(caller)
+      // The compact projection belongs to the local backend: refuse it before reading anything from the API.
+      if (query.view === 'compact') throw notSupported('compact thread reads', "read the page whole here, or read it from a local board's `view=compact`")
       // What the API keeps no index for: answering either would read every thread of every channel it names, a request each.
       const unindexed = [query.by !== undefined && 'author', query.from !== undefined && 'source'].filter((name) => name !== false)
       if (unindexed.length > 0)
@@ -3327,8 +3329,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       if (after === undefined) threads.reverse()
       return { threads, cursor: cursorOf({ t: newest, feeds }) }
     },
-    async message(caller, { id, after, limit }, signal) {
+    async message(caller, { id, after, limit, view: requested }, signal) {
       const who = whoOf(caller)
+      // As on `threads`: compact reads are the local backend's, refused before any read of the API.
+      if (requested === 'compact') throw notSupported('compact message reads', "read the whole thread here, or read the message from a local board's `view=compact`")
       const { thread, channel } = await messageIn(who, id, signal)
       const from = after === undefined ? undefined : locate(after)
       if (after !== undefined && from?.threadId !== thread.id) throw new HttpError(400, 'invalid_request', `after: ${after} isn't a message of this thread`)

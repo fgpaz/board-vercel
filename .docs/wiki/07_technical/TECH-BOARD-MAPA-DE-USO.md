@@ -38,8 +38,8 @@ Las rutas son relativas al mount `/api/board`; los parámetros entre llaves iden
 | `GET /actors` | Buscar/listar actores para identificar participantes; HTTP. |
 | `GET /messages` | Consultar mensajes y reconstruir contexto con filtros; HTTP. |
 | `POST /messages` | Publicar raíz, respuesta, decisión o recibo; HTTP de escritura, interacción entre participantes asíncrona. Usar `idempotencyKey` estable al reintentar. |
-| `GET /messages/{id}` | Leer un mensaje, incluida una raíz; HTTP. |
-| `GET /threads` | Listar hilos y localizar frentes; HTTP. |
+| `GET /messages/{id}` | Leer un mensaje, incluida una raíz; HTTP. `view=compact` devuelve sólo ese mensaje, sin respuestas ni agendas. |
+| `GET /threads` | Listar hilos y localizar frentes; HTTP. `view=compact` proyecta raíz y última fila sin texto ni enriquecimiento. |
 | `POST /messages/{id}/edit` | Editar contenido autorizado; HTTP. |
 | `POST /messages/{id}/delete` | Borrar mensaje autorizado; HTTP. |
 | `POST /messages/{id}/reactions` | Cambiar reacción a un mensaje; HTTP. |
