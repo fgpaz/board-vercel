@@ -15,6 +15,7 @@ import { sensitiveNotices } from './notices.mjs'
 import { boardInbox, personOf, startDigest } from './inbox.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
+import { MEMBERSHIP_PATH, membershipRoute } from './board-membership-route.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
@@ -32,6 +33,13 @@ if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || 
 
 const backend = local({ dir: dataDir, publicUrl: boardUrl.origin })
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
+const membershipMode = process.env.BOARD_MEMBERSHIP_PHOTO ?? 'off'
+if (!['off', 'on'].includes(membershipMode)) throw new TypeError('BOARD_MEMBERSHIP_PHOTO is off or on')
+const membership = membershipMode === 'on' ? membershipRoute({
+  dir: dataDir, tenant: process.env.BOARD_MEMBERSHIP_TENANT, project: process.env.BOARD_MEMBERSHIP_PROJECT,
+  epoch: process.env.BOARD_MEMBERSHIP_EPOCH, teamDomain, audience: process.env.BOARD_MEMBERSHIP_ACCESS_AUD,
+  humanAudience: audience, clientId: process.env.BOARD_MEMBERSHIP_ACCESS_CLIENT_ID,
+}) : null
 const receipts = attachmentReceipts({ dataDir })
 // A sensitive `config` key tells its administrators at once; every other watcher keeps its own channel.
 const notices = sensitiveNotices({ people })
@@ -173,6 +181,10 @@ function mountRelative(url) {
 // This boundary receives Node's unconsumed request and the configured public origin before
 // any local handler or URL normalization. It does not authenticate or alter the request.
 async function dispatch(incoming, outgoing, origin) {
+  if (incoming.url === MEMBERSHIP_PATH && incoming.method === 'POST') {
+    if (membership) return membership(incoming, outgoing)
+    outgoing.writeHead(404); outgoing.end(); return
+  }
   if (incoming.method === 'GET' && incoming.url === '/healthz') {
     outgoing.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
     outgoing.end('ok\n')
