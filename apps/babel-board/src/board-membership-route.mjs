@@ -13,7 +13,7 @@ export function membershipRoute({ dir, tenant, project, epoch, teamDomain, audie
   // Only this private closure can supply the custody capability after verification.
   const capability = Object.freeze({})
   const custody = boardMembership({ dir, tenant, project, epoch, provider: (value) => value === capability })
-  return async function receive(incoming, outgoing) {
+  async function receive(incoming, outgoing) {
     const reply = (status, body) => { outgoing.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); outgoing.end(JSON.stringify(body)) }
     const values = []
     for (let i = 0; i < incoming.rawHeaders.length; i += 2) if (incoming.rawHeaders[i].toLowerCase() === 'cf-access-jwt-assertion') values.push(incoming.rawHeaders[i + 1])
@@ -37,4 +37,6 @@ export function membershipRoute({ dir, tenant, project, epoch, teamDomain, audie
       return reply(200, ack)
     } catch { return reply(400, { error: 'rejected' }) }
   }
+  // The receiver keeps its one write; the notices mount shares only the read face.
+  return { receive, readers: custody.readers }
 }

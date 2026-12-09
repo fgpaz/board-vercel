@@ -16,6 +16,7 @@ import { boardInbox, personOf, startDigest } from './inbox.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
 import { MEMBERSHIP_PATH, membershipRoute } from './board-membership-route.mjs'
+import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
@@ -30,8 +31,16 @@ if (!publicUrl || !teamDomain || !audience) throw new TypeError('BOARD_URL, CLOU
 const boardUrl = new URL(publicUrl)
 if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || boardUrl.pathname !== '/' || boardUrl.search || boardUrl.hash)
   throw new TypeError('BOARD_URL must be the public https origin of the Board')
+// The notices canary is read before the board exists: its selector seals into `local()`.
+const noticesCanary = canaryNoticesV1Config(process.env)
 
-const backend = local({ dir: dataDir, publicUrl: boardUrl.origin })
+const backend = local({
+  dir: dataDir,
+  publicUrl: boardUrl.origin,
+  // The canary's one message is sealed here, at construction: no request chooses it and no route
+  // reads any other message by ID. Off (the default), the board composes no canary read at all.
+  ...(noticesCanary === null ? {} : { canaryNotice: noticesCanary.selector }),
+})
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const membershipMode = process.env.BOARD_MEMBERSHIP_PHOTO ?? 'off'
 if (!['off', 'on'].includes(membershipMode)) throw new TypeError('BOARD_MEMBERSHIP_PHOTO is off or on')
@@ -40,6 +49,15 @@ const membership = membershipMode === 'on' ? membershipRoute({
   epoch: process.env.BOARD_MEMBERSHIP_EPOCH, teamDomain, audience: process.env.BOARD_MEMBERSHIP_ACCESS_AUD,
   humanAudience: audience, clientId: process.env.BOARD_MEMBERSHIP_ACCESS_CLIENT_ID,
 }) : null
+// The canary shares the membership photo's read face, never its write; without a current photo to
+// authenticate against, it refuses to be composed at all (complete configuration or fail closed).
+const noticesV1 = noticesCanary === null ? null : createCanaryNoticesV1({
+  config: noticesCanary,
+  dataDir,
+  origin: boardUrl.origin,
+  custody: membership?.readers ?? null,
+  readCanary: (signal) => backend.canaryNotice(signal),
+})
 const receipts = attachmentReceipts({ dataDir })
 // A sensitive `config` key tells its administrators at once; every other watcher keeps its own channel.
 const notices = sensitiveNotices({ people })
@@ -182,8 +200,24 @@ function mountRelative(url) {
 // any local handler or URL normalization. It does not authenticate or alter the request.
 async function dispatch(incoming, outgoing, origin) {
   if (incoming.url === MEMBERSHIP_PATH && incoming.method === 'POST') {
-    if (membership) return membership(incoming, outgoing)
+    if (membership) return membership.receive(incoming, outgoing)
     outgoing.writeHead(404); outgoing.end(); return
+  }
+  // The notices canary answers only its two literal paths, before any Board handler and before
+  // URL normalization. With it off there is no route here and the request reaches Board as before.
+  if (noticesV1 && noticesV1.paths.includes((incoming.url ?? '').split('?')[0])) {
+    try {
+      const response = await noticesV1.handle(incoming)
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers))
+      if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
+      else outgoing.end()
+    } catch {
+      if (!outgoing.headersSent) {
+        outgoing.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        outgoing.end('{"error":"internal_error"}\n')
+      } else outgoing.destroy()
+    }
+    return
   }
   if (incoming.method === 'GET' && incoming.url === '/healthz') {
     outgoing.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
@@ -244,6 +278,15 @@ async function dispatch(incoming, outgoing, origin) {
     try {
       const document = await (await app.request('/openapi.json')).json()
       document.paths = { ...document.paths, [SHARE_PATH]: shareOpenApi, [DELIVERY_PATH]: deliveryOpenApi }
+      // Only when the canary is on does discovery name its two operations, and nothing else.
+      if (noticesV1) {
+        const extra = noticesV1.openapi()
+        document.paths = { ...document.paths, ...extra.paths }
+        document.components = {
+          ...(document.components ?? {}),
+          securitySchemes: { ...(document.components?.securitySchemes ?? {}), ...extra.securitySchemes },
+        }
+      }
       outgoing.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(document)}\n`)
     } catch {

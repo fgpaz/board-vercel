@@ -23,7 +23,7 @@ import { BoardError } from '../client/client.ts'
 import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, receiveDirectUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
 import { badRequest, duplicateId, forbidden, HttpError, notFound, textTooLong, toErrorResponse } from './errors.ts'
 import { eventView, foldEvent, indexOf, lastFeed, loadBefore, OWN_CODE, pollFeed, readableFilter, ref, toMessageFilter, verifiedRecord, view, viewedBy, viewLinkedIds, viaOfRecord } from './feed.ts'
-import { createReads, tablesConsumer } from './reads.ts'
+import { canaryReader, createReads, tablesConsumer, type CanaryRead, type CanarySelector } from './reads.ts'
 import { createdBy, createSchedules, type Schedule } from './schedules.ts'
 import { createTasks, taskLimits } from './tasks.ts'
 import type { BoardStore, MessageFilter, ThreadPosition } from '../store/types.ts'
@@ -56,6 +56,12 @@ export type A2Options = {
    * platform's files where they are. `local()` always passes one.
    */
   blob?: BlobStore
+  /**
+   * The one message a notices canary may read here, sealed when `local()` composes the board. It
+   * adds one narrow read of that message and nothing else: no read by ID for a caller, no scan of
+   * a channel, no route. Without it, the board composes no canary read.
+   */
+  canary?: CanarySelector
 }
 
 const boardServer = (options: A2Options) =>
@@ -295,6 +301,8 @@ function build(options: A2Options, binding: BoardBinding) {
   })
   const session = server.session(BOARD_SESSION)
   const reads = createReads(store.tables, session, projection)
+  // The canary's one read, when the board was composed with its selector: that message, or null.
+  const canary: CanaryRead | undefined = options.canary === undefined ? undefined : canaryReader(reads, options.canary)
   const writes: WriteContext = { session, reads }
 
   /** Sync's inbound: each platform event board()'s sync pushed here, one platform thread at a time. */
@@ -1407,6 +1415,7 @@ function build(options: A2Options, binding: BoardBinding) {
     servers,
     session,
     store,
+    canary,
   }
 }
 
@@ -1466,9 +1475,13 @@ export function a2(options: A2Options) {
     get store() {
       return now().store
     },
+    /** The canary read this backend was composed with, or undefined: never through a route. */
+    get canary() {
+      return now().canary
+    },
   }
   // What tests and tools look at stays out of a spread, so `{ ...a2(), delete }` is a backend too.
-  for (const key of ['servers', 'session', 'store']) Object.defineProperty(backend, key, { enumerable: false })
+  for (const key of ['servers', 'session', 'store', 'canary']) Object.defineProperty(backend, key, { enumerable: false })
   return backend satisfies Backend
 }
 

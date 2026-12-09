@@ -143,5 +143,7 @@ export function boardMembership({ dir, tenant, project, epoch, provider, clock =
     return binding(person, scope)
   }
 
-  return { receive, resolveAccess, resolveCavernaSubject, close: () => db.close() }
+  // The narrow read face another mount may share: the two lookups only, never `receive`.
+  const readers = Object.freeze({ resolveAccess, resolveCavernaSubject })
+  return { receive, resolveAccess, resolveCavernaSubject, readers, close: () => db.close() }
 }

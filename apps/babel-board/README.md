@@ -4,7 +4,7 @@
 
 This is the self-hosted Node entry for the fork. It uses Board's local SQLite backend and does not import the Node/Vercel server entry. Access is the only request identity provider.
 
-Clients reach it at `${BOARD_URL}/api/board`, upstream Board's own mount, and the fork's routes answer under that mount as well as at the origin: `GET /api/board/openapi.json`, `POST /api/board/babel/share` and `GET /api/board/babel/delivery/<message id>`. Only that one mount is honored, and the published paths stay relative to it, so discovery is the same document at either address. `src/server.mjs` (`MOUNT`, `mountRelative`) owns this; `/healthz`, `/people`, `/access-check` and `/inspect` stay at the origin.
+Clients reach it at `${BOARD_URL}/api/board`, upstream Board's own mount, and the fork's routes answer under that mount as well as at the origin: `GET /api/board/openapi.json`, `POST /api/board/babel/share` and `GET /api/board/babel/delivery/<message id>`. Only that one mount is honored, and the published paths stay relative to it, so discovery is the same document at either address. `src/server.mjs` (`MOUNT`, `mountRelative`) owns this; `/healthz`, `/people`, `/access-check` and `/inspect` stay at the origin. The notices v1 canary adds exactly two literal POSTs (`/api/board/notices/v1/pull` and `/api/board/notices/v1/confirm`) only when it is on (see below).
 
 ## Runtime configuration
 
@@ -84,6 +84,14 @@ A person's installations are not the person: only `kind: person` gets the projec
 - No proven human link: `userId` in a snapshot is Caverna's assertion, and Board only checks that it names a configured person.
 - The copy is read per request, but the read and the operation's own query are not one transaction: the residual window is one request, and an operation already authorized does not re-check it. Measure it before activating; the strict interpretation would move the check into the read query.
 - Bypasses that would survive a revocation, to close or accept before activating: Board's own code holds `FULL_ACCESS` (`auth.ts`, `writes.ts`, `feed.ts`, `watch.ts`), the immediate inbox (`src/inbox.mjs`) delivers a mention in `project/` without the recipient's membership, and the digest names the channel and title of `project/` threads without filtering by membership today. `GET /people` and `GET /access-check` also answer any verified identity, services included. Shared channels without a project and `project/` history are untouched either way.
+
+### Notices v1 canary
+
+Off by default. `BOARD_NOTICES_V1=on` enables one notices canary in the wrapper: exactly one Board message, served through `POST /api/board/notices/v1/pull` and `POST /api/board/notices/v1/confirm`. It does not open the general notices queue, add grants, or expose any other route.
+
+It requires the complete fixed composition or the process refuses to start: `BOARD_NOTICES_V1_MESSAGE_ID` (positive integer), `BOARD_NOTICES_V1_CHANNEL`, `BOARD_NOTICES_V1_DESTINATION`, `BOARD_NOTICES_V1_PRINCIPAL`, and the Caverna token configuration `BOARD_NOTICES_V1_CAVERNA_ISSUER`, `_JWKS_URI`, `_AUDIENCE`, `_TENANT`, `_CLIENT_ID`, `_SUB`, `_DEVICE`. It also needs the membership photo on (`BOARD_MEMBERSHIP_PHOTO=on`), because it authenticates against the current project photo. Values are configured by reference; never commit or log them.
+
+One `Authorization: Bearer` occurrence is verified against the Caverna issuer; `sub` and `device` must match exactly, and the current photo must bind that account. Anything else is `401`; a missing, stale or foreign photo is `503`; another principal is `403`. The message is read by Board through a capability sealed at `local()` construction, with no read by ID for the caller and no channel scan. Behavior and limits: [.docs/wiki/07_technical/TECH-BOARD-AVISOS-V1-CANARIO.md](../../.docs/wiki/07_technical/TECH-BOARD-AVISOS-V1-CANARIO.md).
 
 ### Sensitive configuration keys
 

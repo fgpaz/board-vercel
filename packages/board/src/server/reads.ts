@@ -131,3 +131,52 @@ export function createReads(tables: MessageTables, session: BoardSession, projec
 }
 
 export type BoardReads = ReturnType<typeof createReads>
+
+/**
+ * The one message a notices canary port may read here, named once when the board is composed: its
+ * exact ID, its channel and its `labels.to` destination. Nothing in a request chooses any of them.
+ */
+export type CanarySelector = {
+  /** Board's own message ID, the positive integer `Message.id` carries. */
+  messageId: number
+  channel: string
+  destination: string
+}
+
+/**
+ * That message as the canary port sees it: its identity, its canary labels and its text, and none
+ * of the board's other projection (no author, thread, version, reactions or attachments).
+ */
+export type CanaryMessage = {
+  id: number
+  channel: string
+  deleted: boolean
+  labels: { to: string; kind: string; canary: string }
+  text: string
+}
+
+/**
+ * The canary's read, sealed to `selector`: it takes a signal and never an ID, a channel or a
+ * filter, so it can't reach any other message and there is no route to it. It answers only the
+ * exact canary message — right ID, channel, `to`, `kind note` and the explicit marker, not
+ * deleted — and null for anything else, so the port revalidates one narrow shape.
+ */
+export type CanaryRead = (signal?: AbortSignal) => Promise<CanaryMessage | null>
+
+export function canaryReader(reads: BoardReads, selector: CanarySelector): CanaryRead {
+  const { messageId, channel: canaryChannel, destination } = selector
+  return async (signal?: AbortSignal): Promise<CanaryMessage | null> => {
+    const message = await reads.message(messageId, signal)
+    if (message === null || message.id !== messageId || message.deleted) return null
+    if (message.channel !== canaryChannel) return null
+    if (message.labels.to !== destination) return null
+    if (message.labels.kind !== 'note' || message.labels.canary !== 'notices-v1') return null
+    return {
+      id: message.id,
+      channel: message.channel,
+      deleted: false,
+      labels: { to: destination, kind: 'note', canary: 'notices-v1' },
+      text: message.text,
+    }
+  }
+}

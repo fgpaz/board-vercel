@@ -33,8 +33,9 @@ Un adaptador con dos operaciones `POST` y su descriptor versionado, según la fo
 mi-mcp en `canal-avisos-v1.md` (#12371, decisión #692): `pull` expide recibo y lease, `confirm`
 liquida lo que el consumidor ya aceptó. No hay `GET`, ni otro buzón, ni webhook saliente, ni
 compatibilidad con watchers: Board conserva su cola, su orden, sus reintentos y su política de
-leasing. La pieza está implementada y medida, pero **no está montada en `src/server.mjs`**: la
-integración al runtime vivo es un paso posterior y no forma parte de este contrato.
+leasing. La pieza está implementada y medida; la cola/admisión general sigue sin montar en
+`src/server.mjs`. El único montaje vivo es el canario de un mensaje, apagado por defecto y descrito
+en [Canario de avisos v1](./TECH-BOARD-AVISOS-V1-CANARIO.md).
 
 La base del cambio es `1f4cbbf7`; el candidato aceptado en banco es `a3d4f89f` (#12371, #14838).
 La frontera valida la forma y los límites antes de entregar; no decide a quién ni qué entregar.
@@ -119,8 +120,9 @@ frontera no se construye (`NoticesV1Closed`) y no queda media ruta abierta.
 ## Puerto durable de canario
 
 `apps/babel-board/src/notices-v1/canary-port.mjs` implementa el puerto `pull`/`confirm` para un
-único aviso de canario, sin montarlo en `server.mjs`. Es fijo por construcción y no acepta ninguno
-de esos datos desde la petición:
+único aviso de canario. Es fijo por construcción y no acepta ninguno de esos datos desde la
+petición. Su montaje vivo —una sola ruta por operación, apagado por defecto— está en
+[Canario de avisos v1](./TECH-BOARD-AVISOS-V1-CANARIO.md).
 
 ```js
 createCanaryNoticePort({
@@ -205,7 +207,6 @@ ni una ruta webhook saliente.
 
 ## Fuera de alcance
 
-Integración en `server.mjs`, autenticación o grants nuevos, credenciales reales, producción,
-despliegue, canario productivo y cualquier cambio de Traditore o del lector vivo. El puerto de
-canario anterior es una pieza aislada: no se monta, no se conecta a Edge y no sustituye la
-medición conjunta con el consumidor.
+Integración de la cola/admisión general en `server.mjs`, autenticación o grants nuevos, credenciales
+reales, producción, despliegue y cualquier cambio de Traditore o del lector vivo. El canario montado
+no sustituye la medición conjunta con el consumidor ni abre otra operación.
