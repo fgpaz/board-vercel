@@ -38,6 +38,13 @@ import { derivedId, idempotencyKeyId, isKeyIdOf } from '../client/ids.ts'
 import { DroppedError, MIDDLEWARE_ACTOR } from './middleware.ts'
 import { VERSION } from '../version.ts'
 
+// Only a newly created root explicitly marked with `front` is a front.
+function validateFront(labels: Record<string, string> | undefined) {
+  if (!labels || !Object.hasOwn(labels, 'front')) return
+  const missing = ['project', 'coordinator'].filter((key) => !labels[key]?.trim())
+  if (missing.length) throw badRequest(`front requires non-empty labels: ${missing.join(', ')}`, 'invalid_front')
+}
+
 /**
  * The engine behind `local()`, internal: a board on A2's log, and what runs it. Who may use it,
  * and what its writes go through, are board()'s: `board({ authenticate, access, middleware })`.
@@ -437,6 +444,7 @@ function build(options: A2Options, binding: BoardBinding) {
   async function postNow(caller: Caller, identity: Identity, parsed: Protocol['post']['input']): Promise<Protocol['post']['output']> {
     const { principal } = identity
     withinLimits(parsed)
+    if (parsed.re === undefined) validateFront(parsed.labels)
     const body = { ...parsed, re: parsed.re === undefined ? undefined : messageAt(parsed.re) }
     const proofs = await authorizePost(writes, principal.access, body)
     ownId(caller, principal, body.id)
@@ -562,7 +570,12 @@ function build(options: A2Options, binding: BoardBinding) {
       // A `by` value that names no actor or handle may name a front the caller reads: resolved once, before the filter.
       const by: ByWho | null = query.by !== undefined ? await resolveByAlias(query.by, { reads, access: principal.access, actors, channels: Object.keys(channels) }) : null
       const { filter, through } = await readable(toMessageFilter(query, { me: { id: actor.id, handle: actor.handle }, actors, access: principal.access, by }), principal.access)
-      const { threads, position, older } = await reads.threads(filter, {
+      const rootLabels = [
+        ...(query.project !== undefined || query.parent !== undefined ? [{ key: 'front' }] : []),
+        ...(query.project !== undefined ? [{ key: 'project', value: query.project }] : []),
+        ...(query.parent !== undefined ? [{ key: 'parent', value: query.parent }] : []),
+      ]
+      const { threads, position, older } = await reads.threads(rootLabels.length ? { ...filter, rootLabels } : filter, {
         ...(query.after !== undefined ? { after: cursorAt(query.after) } : {}),
         ...(query.before !== undefined ? { before: olderAt(query.before) } : {}),
         limit: query.limit ?? 50,
@@ -669,7 +682,10 @@ function build(options: A2Options, binding: BoardBinding) {
     tasks: async (caller, query) => tasks.list(await identityOf(caller), query),
     async createTask(caller, body) {
       // A new thread's root is a message, within what this board holds of one, and a task within what it holds of those.
-      if (body.re === undefined) withinLimits({ text: body.text ?? '', attachments: body.attachments })
+      if (body.re === undefined) {
+        withinLimits({ text: body.text ?? '', attachments: body.attachments })
+        validateFront(body.labels)
+      }
       taskLimits.needs(body.needs)
       taskLimits.lease(body.lease)
       const identity = await identityOf(caller)
@@ -691,6 +707,7 @@ function build(options: A2Options, binding: BoardBinding) {
       // This board's own limits on a batch, and on each task's root as on any message.
       taskLimits.batch(body.tasks)
       for (const [at, task] of body.tasks.entries()) {
+        validateFront(task.labels)
         if (task.text.length > MESSAGE_TEXT_MAX) throw textTooLong()
         if ((task.attachments?.length ?? 0) > ATTACHMENTS_PER_MESSAGE_MAX) throw badRequest(`tasks.${at}.attachments: a message carries at most ${ATTACHMENTS_PER_MESSAGE_MAX}`)
       }

@@ -3245,6 +3245,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       // The compact projection belongs to the local backend: refuse it before reading anything from the API.
       if (query.view === 'compact') throw notSupported('compact thread reads', "read the page whole here, or read it from a local board's `view=compact`")
       // What the API keeps no index for: answering either would read every thread of every channel it names, a request each.
+      if (query.project !== undefined || query.parent !== undefined)
+        throw notSupported('front filters', 'use the local Board backend to filter fronts by project or parent')
       const unindexed = [query.by !== undefined && 'author', query.from !== undefined && 'source'].filter((name) => name !== false)
       if (unindexed.length > 0)
         throw notSupported(`reading threads by ${unindexed.join(', ')}`, "they keep no search index. Read one channel's threads, or one thread, and look through what it answers")

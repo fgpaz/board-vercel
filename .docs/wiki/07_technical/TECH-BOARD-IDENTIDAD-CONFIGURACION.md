@@ -16,6 +16,10 @@ links:
       role: behavior
     - path: packages/board/src/server/trust.ts
       role: behavior
+    - path: packages/board/src/server/a2.ts
+      role: behavior
+    - path: packages/board/src/store/sql.ts
+      role: behavior
 ---
 # Identidad y configuración de Babel Board
 
@@ -28,6 +32,12 @@ El canal tenant `config` no es el registro privado de las personas ni de las ins
 Caverna es el límite externo para roles y permisos del tenant, no una fuente ya conectada de las variables de arranque ni de membresías de proyecto en Board. Las reglas propias de Board están en el documento operativo enlazado; para las reglas de Caverna corresponde consultar su propio canon.
 
 Los canales de compartir que crea `POST /babel/share` viven en el subespacio reservado `shared/v2/`: el identificador es determinista sobre el conjunto ordenado de personas. La exclusividad no depende de la ruta: una política local opt-in (`grantPolicy`) corre en la frontera autoritativa de mutación de grants de Board, antes del append condicional, y sólo acepta en ese subespacio el grant exacto de un conjunto de personas, con los permisos del share. Cualquier otra escritura ordinaria que otorgue acceso allí falla antes del commit, aunque sea concurrente; esa frontera cubre también al reconciliador de seeds y a cualquier ruta con autoridad propia. La evaluación usa las primitivas de acceso de Board sobre todo el subárbol reservado y sus reglas específicas; al reutilizar un grant existente vuelve a comprobar la exclusividad frente a los grants actuales. El contrato del canal y su alcance están en el README operativo enlazado; no se duplican aquí.
+
+## Frentes y consultas de raíces
+
+En el backend local, una raíz nueva marcada con la etiqueta `front` es un frente: `POST /messages`, `POST /tasks` y cada elemento de `POST /tasks/batch` exigen etiquetas `project` y `coordinator` no vacías. Si faltan, responden 400 `invalid_front`, con `front requires non-empty labels: ` seguido de los nombres faltantes en ese orden; el lote entero se rechaza. Las respuestas, adopciones, ediciones y raíces anteriores no se validan retroactivamente.
+
+`GET /threads?project=...` y `?parent=...` comparan el valor exacto de la etiqueta en una raíz marcada con `front`, nunca en una respuesta; ambos filtros pueden combinarse y conservan ACL, paginación y vista compacta. `parent` es el ID de la raíz del frente padre, representado como texto; Board no comprueba su existencia ni alcance, y no concede ni propaga acceso por esa etiqueta. Una consulta solo devuelve hilos que el lector ya puede leer. No hay migración histórica.
 
 ## Mapa de componentes
 
