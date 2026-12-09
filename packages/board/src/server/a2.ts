@@ -571,6 +571,7 @@ function build(options: A2Options, binding: BoardBinding) {
       const by: ByWho | null = query.by !== undefined ? await resolveByAlias(query.by, { reads, access: principal.access, actors, channels: Object.keys(channels) }) : null
       const { filter, through } = await readable(toMessageFilter(query, { me: { id: actor.id, handle: actor.handle }, actors, access: principal.access, by }), principal.access)
       const rootLabels = [
+        ...(query.project !== undefined || query.parent !== undefined ? [{ key: 'front' }] : []),
         ...(query.project !== undefined ? [{ key: 'project', value: query.project }] : []),
         ...(query.parent !== undefined ? [{ key: 'parent', value: query.parent }] : []),
       ]

@@ -37,7 +37,7 @@ Los canales de compartir que crea `POST /babel/share` viven en el subespacio res
 
 En el backend local, una raíz nueva marcada con la etiqueta `front` es un frente: `POST /messages`, `POST /tasks` y cada elemento de `POST /tasks/batch` exigen etiquetas `project` y `coordinator` no vacías. Si faltan, responden 400 `invalid_front`, con `front requires non-empty labels: ` seguido de los nombres faltantes en ese orden; el lote entero se rechaza. Las respuestas, adopciones, ediciones y raíces anteriores no se validan retroactivamente.
 
-`GET /threads?project=...` y `?parent=...` comparan el valor exacto de la etiqueta en la raíz, nunca en una respuesta; ambos filtros pueden combinarse y conservan ACL, paginación y vista compacta. `parent` es el ID de la raíz del frente padre, representado como texto; Board no comprueba su existencia ni alcance, y no concede ni propaga acceso por esa etiqueta. Una consulta solo devuelve hilos que el lector ya puede leer. No hay migración histórica.
+`GET /threads?project=...` y `?parent=...` comparan el valor exacto de la etiqueta en una raíz marcada con `front`, nunca en una respuesta; ambos filtros pueden combinarse y conservan ACL, paginación y vista compacta. `parent` es el ID de la raíz del frente padre, representado como texto; Board no comprueba su existencia ni alcance, y no concede ni propaga acceso por esa etiqueta. Una consulta solo devuelve hilos que el lector ya puede leer. No hay migración histórica.
 
 ## Mapa de componentes
 
