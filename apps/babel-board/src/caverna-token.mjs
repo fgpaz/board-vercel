@@ -138,10 +138,11 @@ function codeFor(error) {
 }
 
 export function createCavernaBearerVerifier({
-  issuer, jwksUri, audience, tenant, clientId,
+  issuer, jwksUri, audience, tenant, clientId, exactScope,
   fetch: fetchImpl = globalThis.fetch, clock = Date.now,
   jwksMaxAgeMs = 300_000, jwksRefreshCooldownMs = 5_000,
 } = {}) {
+  if (exactScope !== undefined && exactScope !== 'user') throw new TypeError('unsupported scope profile')
   const { issuer: canonical, origin, prefix } = canonicalIssuer(issuer)
   for (const [name, value] of [['audience', audience], ['tenant', tenant], ['clientId', clientId]]) {
     if (!opaque(value)) throw new TypeError(`${name} must be a non-empty trimmed string`)
@@ -167,7 +168,7 @@ export function createCavernaBearerVerifier({
   }
   const options = {
     issuer: canonical, audience, algorithms: ['RS256'],
-    requiredClaims: ['iss', 'aud', 'sub', 'iat', 'exp', 'jti', 'client_id', 'tenant', 'device'],
+    requiredClaims: ['iss', 'aud', 'sub', 'iat', 'exp', 'jti', 'client_id', 'tenant', ...(exactScope === 'user' ? ['scope'] : ['device'])],
   }
 
   function assertProfile(payload, protectedHeader, now) {
@@ -177,7 +178,8 @@ export function createCavernaBearerVerifier({
     if (payload.iss !== canonical) throw typed('issuer')
     if (payload.tenant !== tenant) throw typed('tenant')
     if (payload.client_id !== clientId) throw typed('client_id')
-    if (!opaque(payload.sub) || !opaque(payload.jti) || !opaque(payload.device)) throw typed('claims')
+    if (!opaque(payload.sub) || !opaque(payload.jti)) throw typed('claims')
+    if (exactScope === 'user' ? payload.scope !== 'user' || (payload.device !== undefined && !opaque(payload.device)) : !opaque(payload.device)) throw typed('claims')
     if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp)) throw typed('claims')
     if (payload.exp - payload.iat < 1 || payload.exp - payload.iat > MAX_LIFETIME_SECONDS) throw typed('lifetime')
     if (payload.iat > now) throw typed('not_yet_valid')

@@ -9,6 +9,7 @@ import { board } from '@vercel/board/local-server'
 import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
 import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardPeople } from './access.mjs'
+import { cavernaApiAuth } from './caverna-auth.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
@@ -49,6 +50,7 @@ const membership = membershipMode === 'on' ? membershipRoute({
   epoch: process.env.BOARD_MEMBERSHIP_EPOCH, teamDomain, audience: process.env.BOARD_MEMBERSHIP_ACCESS_AUD,
   humanAudience: audience, clientId: process.env.BOARD_MEMBERSHIP_ACCESS_CLIENT_ID,
 }) : null
+const authenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people })
 // The canary shares the membership photo's read face, never its write; without a current photo to
 // authenticate against, it refuses to be composed at all (complete configuration or fail closed).
 const noticesV1 = noticesCanary === null ? null : createCanaryNoticesV1({
@@ -80,7 +82,7 @@ const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${team
 // included, can make a `shared/v2/` grant that isn't exactly one share.
 const app = board({
   backend,
-  authenticate: access,
+  authenticate,
   url: boardUrl.origin,
   ...(projection ? { finalAccess: projection.finalAccess } : {}),
   grantPolicy: shareGrantPolicy({ issuer }),
@@ -304,8 +306,8 @@ async function dispatch(incoming, outgoing, origin) {
     }
     try {
       const headers = new Headers()
-      for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
-      const identity = await access({ headers })
+      for (const name of ['authorization', 'cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+      const identity = await authenticate({ headers })
       if (!identity) {
         reply(401, { error: { code: 'unauthorized', message: 'unauthenticated' } })
         return
@@ -333,8 +335,8 @@ async function dispatch(incoming, outgoing, origin) {
     }
     try {
       const headers = new Headers()
-      for (const name of ['cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
-      const identity = await access({ headers })
+      for (const name of ['authorization', 'cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+      const identity = await authenticate({ headers })
       if (!identity) {
         reply(401, { error: { code: 'unauthorized', message: 'unauthenticated' } })
         return
