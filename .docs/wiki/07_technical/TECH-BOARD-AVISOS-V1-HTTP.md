@@ -16,6 +16,12 @@ links:
       role: behavior
     - path: apps/babel-board/notices-bank/board-port.mjs
       role: behavior
+    - path: apps/babel-board/notices-bank/real-board-child.mjs
+      role: behavior
+    - path: apps/babel-board/notices-bank/real-board-port.mjs
+      role: behavior
+    - path: apps/babel-board/notices-bank/delivery-store.mjs
+      role: behavior
 ---
 # Frontera HTTP y descriptor versionado del canal de avisos v1
 
@@ -28,13 +34,12 @@ compatibilidad con watchers: Board conserva su cola, su orden, sus reintentos y 
 leasing. La pieza está implementada y medida, pero **no está montada en `src/server.mjs`**: la
 integración al runtime vivo es un paso posterior y no forma parte de este contrato.
 
-Corresponde al pin de este repo `1f4cbbf75eb0309ed6538ade4a40fdad2ae9569b` (base solicitada).
+La base del cambio es `1f4cbbf7`; el candidato aceptado en banco es `a3d4f89f` (#12371, #14838).
 La frontera valida la forma y los límites antes de entregar; no decide a quién ni qué entregar.
 
 ## Operaciones publicadas
 
-Las rutas se publican montadas bajo `/api/board`, y la frontera también responde en el origen
-(`/notices/v1/...`), igual que el resto de las rutas del fork.
+La instancia de banco monta exclusivamente las dos rutas de la tabla bajo `/api/board`. El descriptor del banco se obtiene de `GET /__bank/descriptor`; no forma parte del descriptor productivo.
 
 | Operación | Ruta | Entrada (JSON exacto) | Éxito `200` |
 | --- | --- | --- | --- |
@@ -63,8 +68,7 @@ Enteros y bytes UTF-8, validados antes de entregar:
 | cuerpo de la petición | 4 096 bytes | ambas operaciones (propio de la frontera) |
 
 La página devuelve menos avisos antes que uno truncado, y los restantes quedan sin confirmar.
-Con los topes por ítem acordados, diez ítems maximales serializan unos 96 KiB: el tope de página
-es defensivo y hoy no puede alcanzarse; el banco lo verifica con esa aritmética.
+El tope incluye la sobrecarga de JSON, los escapes y el salto de línea final; los límites por campo no sustituyen esa comprobación.
 
 Los únicos rechazos declarados: `unauthorized` (401), `not_authorized` (403), `invalid_request`
 (400), `body_too_large` (413), `method_not_allowed` (405), `board_malformed` (502),
@@ -75,7 +79,7 @@ responde 405 con `allow: POST`; cualquier otra ruta no es de esta frontera.
 
 El esquema de seguridad del descriptor (`boardTransportIdentity`) es una credencial de
 transporte, no un selector de actor: la identidad verificada la aporta el autenticador inyectado
-—el verificador de Access en producción, una tabla sintética en el banco— y ninguna cabecera,
+—una tabla sintética en el banco; la admisión productiva sigue pendiente— y ninguna cabecera,
 cuerpo o consulta nombra al llamador. Un campo adicional en el cuerpo (`destination`,
 `principal`, cualquier otro) es `400 invalid_request`, y un campo extra del autenticador no
 cruza hacia el puerto: sólo el `principal` verificado.
@@ -126,7 +130,7 @@ normales de Board ausentes (publicación, inbox, watchers, share, v2), y cierre 
 malformada, `status` desconocido, otro ID y puerto caído. Los contadores del puerto prueban qué
 llegó a Board y qué no, y el stderr del banco no contiene recibos ni contenido.
 
-Estado medido en el pin de este contrato: 129 comprobaciones, 129 correctas, 0 fallas.
+El banco de frontera no prueba persistencia. Para ese recorrido, `node apps/babel-board/notices-bank/board-runner.mjs` levanta Board local con SQLite, publica por la API normal y comprueba `pull` y `confirm` por ID. En el cruce #14838, la CLI mi-mcp `dd5ed31c` leyó un mensaje real y produjo una fila durable en el consumidor de banco y una confirmación en Board; se denegó historial y watchers al transporte. La aceptación de Día uno incluye sus cruces con Pi y T3 reales en banco. Véase la [receta y los límites del banco](../../../apps/babel-board/notices-bank/README.md). No hay montaje, grants ni credenciales nuevos en producción.
 
 ## Corroboración con el consumidor
 
