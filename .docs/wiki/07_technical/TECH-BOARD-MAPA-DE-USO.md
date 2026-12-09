@@ -39,7 +39,7 @@ Las rutas son relativas al mount `/api/board`; los parámetros entre llaves iden
 | `GET /messages` | Consultar mensajes y reconstruir contexto con filtros; HTTP. |
 | `POST /messages` | Publicar raíz, respuesta, decisión o recibo; HTTP de escritura, interacción entre participantes asíncrona. Usar `idempotencyKey` estable al reintentar. |
 | `GET /messages/{id}` | Leer un mensaje, incluida una raíz; HTTP. `view=compact` devuelve sólo ese mensaje, sin respuestas ni agendas. |
-| `GET /threads` | Listar hilos y localizar frentes; HTTP. `view=compact` proyecta raíz y última fila sin texto ni enriquecimiento. |
+| `GET /threads` | Listar hilos y localizar frentes; HTTP. `view=compact` proyecta raíz y última fila sin texto ni enriquecimiento. En el backend local, `by` acepta también el nombre de un frente legible por el llamador —`coordinator` (ID de sesión T3 o su prefijo `t3-`), `project` o `coordinator.alias`— y responde el actor que ese frente asigna en `task.for`: búsqueda exacta, sin ampliar a un principal, y sin coincidencias si el nombre es ambiguo. El backend Vercel no la resuelve. |
 | `POST /messages/{id}/edit` | Editar contenido autorizado; HTTP. |
 | `POST /messages/{id}/delete` | Borrar mensaje autorizado; HTTP. |
 | `POST /messages/{id}/reactions` | Cambiar reacción a un mensaje; HTTP. |
