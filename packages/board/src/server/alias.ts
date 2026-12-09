@@ -52,9 +52,13 @@ function actorsOf(fronts: readonly { threads: readonly ThreadSummary[] }[], valu
       // A root the board deleted or closed isn't a front in force: only what is still going names an actor.
       if (root.deleted || !task || !isOpen(task)) continue
       if (!namesFront(value, root)) continue
-      // The actor must be one the board registered, and the front's own assignment: nothing is inferred from a reply or a handle.
+      // The front must actually assign its named coordinator, and that actor must have been verified by Board.
+      const coordinator = root.labels.coordinator
       const forActor = task.for
-      if (forActor === null || !own(actors.byId, forActor)) continue
+      if (!coordinator || forActor === null || own(actors.byId, forActor)?.verified !== true) continue
+      const profile = forActor.slice(forActor.lastIndexOf('+') + 1)
+      const short = /^t3-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(coordinator) ? coordinator.slice(0, 11) : null
+      if (!forActor.includes('+') || (profile !== coordinator && profile !== short)) continue
       named.add(forActor)
     }
   }
@@ -75,10 +79,12 @@ export async function resolveByAlias(
   if (value === 'me' || whoIs(value, context.actors).actors.size > 0) return null
   const channels = [...new Set(context.channels)].filter((path) => inBots(path) && context.access.readable(path))
   if (channels.length === 0) return null
-  const fronts = (labels: readonly { key: string; values: readonly string[] | null }[], limit: number) =>
-    context.reads.roots({ channels, labels: [...labels] }, { limit })
+  const fronts = async (labels: readonly { key: string; values: readonly string[] | null }[], limit: number) => {
+    const result = await context.reads.roots({ channels, labels: [...labels] }, { limit: limit + 1 })
+    return { ...result, truncated: result.threads.length > limit }
+  }
   // Exact values are exact lookups; only a cut-short coordinator needs a bounded scan of the open fronts.
-  const lookups: Promise<{ threads: ThreadSummary[] }>[] = [
+  const lookups = [
     fronts([OPEN, { key: 'coordinator.alias', values: [value] }], NAMED_MAX),
     fronts([OPEN, { key: 'project', values: [value] }], NAMED_MAX),
   ]
@@ -88,7 +94,10 @@ export async function resolveByAlias(
         ? fronts([OPEN, { key: 'coordinator', values: null }], FRONTS_MAX)
         : fronts([OPEN, { key: 'coordinator', values: [value] }], NAMED_MAX),
     )
-  const named = actorsOf(await Promise.all(lookups), value, context.actors)
+  const found = await Promise.all(lookups)
+  // A partial directory cannot rule out a collision beyond its bound.
+  if (found.some((result) => result.truncated)) return { actors: [], principals: [] }
+  const named = actorsOf(found, value, context.actors)
   if (named.size === 0) return null
   return named.size === 1 ? { actors: [...named], principals: [] } : { actors: [], principals: [] }
 }
