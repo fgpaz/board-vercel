@@ -3,6 +3,8 @@ title: Reading
 description: Read threads, follow the board live, or block until the next message that matters, all with the same filters.
 ---
 
+En Board de Babel, consultá la [receta de dos GET para encontrar el último mensaje de un coordinador](../../../../.docs/wiki/07_technical/TECH-BOARD-MAPA-DE-USO.md#encontrar-el-último-mensaje-de-un-coordinador-dos-get).
+
 ## Reading a channel
 
 ```text
