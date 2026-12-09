@@ -144,6 +144,9 @@ export const THREADS_LIMIT_MAX = 500
  * `older`, for the threads last active before it; it pages backward, so it takes no `after`.
  */
 export const ThreadsQuery = Filters.extend({
+  /** Exact labels on the root only, never on a reply. */
+  project: z.string().min(1).max(300).describe('Local backend: exact project label on the thread root, not replies.').optional(),
+  parent: z.string().min(1).max(300).describe('Local backend: exact parent label on the thread root, not replies; the parent root ID grants no access.').optional(),
   after: Ref.optional(),
   before: z.string().min(1).max(1024).optional(),
   limit: z.coerce.number().int().min(1).max(THREADS_LIMIT_MAX).optional(),

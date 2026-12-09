@@ -24,6 +24,8 @@ export type MessageFilter = {
   from?: string
   /** Lowercased: a substring of the lowercased text. */
   text?: string
+  /** Exact labels on the thread root, for thread listings only. */
+  rootLabels?: readonly { key: string; value: string }[]
   /** Each on the message or its thread's root; `values: null` is any value. */
   labels?: readonly { key: string; values: readonly string[] | null }[]
 }

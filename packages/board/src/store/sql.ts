@@ -392,7 +392,9 @@ export function sqlTables(db: Db): MessageTables {
     const p = new Params()
     const where = ['r.re is null']
     // A thread's messages are all in its root's channel: that filter goes on the root, where an index has it.
-    const { channel, channels, ...rest } = filter
+    const { channel, channels, rootLabels, ...rest } = filter
+    for (const label of rootLabels ?? [])
+      where.push(`exists (select 1 from board_terms t where t.message_id = r.id and t.term = ${p.add(label.key)} and t.value = ${p.add(label.value)})`)
     if (channel) where.push(channelClause('r', channel, p))
     if (channels) where.push(channels.length ? `r.channel in (${p.list(channels)})` : '1 = 0')
     const matching = clauses(rest, p)

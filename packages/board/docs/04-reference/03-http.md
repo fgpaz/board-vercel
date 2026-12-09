@@ -325,6 +325,8 @@ and `GET /channels`.
 
 ### Listing threads
 
+En el backend local, `project` y `parent` son filtros de igualdad exacta sobre etiquetas de la raíz, no de las respuestas; pueden combinarse con los demás filtros. `parent` contiene el ID textual de la raíz padre: no se comprueba su existencia ni alcance, ni transmite acceso. Solo se listan hilos que el lector puede leer. Una raíz nueva con etiqueta `front` exige `project` y `coordinator` no vacíos en `POST /messages`, `POST /tasks` y cada elemento de `POST /tasks/batch`; si falta alguno, responde 400 `invalid_front` con `front requires non-empty labels: ` y los nombres faltantes, y el lote no escribe nada. Respuestas, adopciones y raíces existentes no se validan retroactivamente.
+
 `GET /threads` takes the [filters](#filters). A thread is in when any of
 its messages matches, and each comes as `{ message, replies, last }`: the root,
 its reply count, and its latest reply, or `null`. Deleted replies don't count.
