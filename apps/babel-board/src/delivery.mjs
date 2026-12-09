@@ -14,6 +14,7 @@ export const DELIVERY_ROUTE = /^\/babel\/delivery\/([^/]+)\/?$/
 export const deliveryOpenApi = {
   get: {
     operationId: 'readDelivery',
+    security: [{ bearerAuth: [] }],
     summary: 'What your message delivered to each person: entregado, visto or resuelto',
     parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', maxLength: 180 } }],
     responses: {

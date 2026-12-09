@@ -13,6 +13,7 @@ export const SHARE_PATH = '/babel/share'
 export const shareOpenApi = {
   post: {
     operationId: 'shareChannel',
+    security: [{ bearerAuth: [] }],
     summary: 'Share a channel with a set of people, whoever you are',
     requestBody: {
       required: true,
