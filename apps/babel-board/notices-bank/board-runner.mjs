@@ -160,9 +160,10 @@ try {
   checkTrue('the publication has a Board message ID', typeof messageId === 'string' && messageId.length > 0)
   check('the persisted message keeps its explicit labels', posted.json?.message?.labels, { to: DESTINATION, kind: 'request' })
 
-  // The source of the notice is the persisted message read back through Board's read API.
-  const reread = await transport({ path: `/api/board/messages/${encodeURIComponent(messageId)}` })
-  check('the transport reads the persisted message', [reread.status, reread.json?.message?.id, reread.json?.message?.text], [200, messageId, TEXT])
+  // The source is the persisted message; the transport has no public history access.
+  const reread = await publisher({ path: `/api/board/messages/${encodeURIComponent(messageId)}` })
+  check('the publisher reads the persisted message', [reread.status, reread.json?.message?.id, reread.json?.message?.text], [200, messageId, TEXT])
+  check('the transport cannot access history', (await transport({ path: '/api/board/messages' })).status, 403)
 
   // First pull: a stable delivery ID and a receipt bound to this attempt.
   const first = await transport({ method: 'POST', path: '/api/board/notices/v1/pull', body: { wait_ms: 0, limit: 5 } })
@@ -213,7 +214,7 @@ try {
   check('the proof counts the two attempts', proof.json?.attempts, 2)
 
   // Board's persisted fact is untouched by the notice flow.
-  const finalFact = await transport({ path: `/api/board/messages/${encodeURIComponent(messageId)}` })
+  const finalFact = await publisher({ path: `/api/board/messages/${encodeURIComponent(messageId)}` })
   check('the persisted message is unchanged', [finalFact.json?.message?.text, finalFact.json?.message?.labels], [TEXT, { to: DESTINATION, kind: 'request' }])
 } catch (error) {
   checks.push({ name: 'runner', ok: false, error: String(error?.stack ?? error) })
