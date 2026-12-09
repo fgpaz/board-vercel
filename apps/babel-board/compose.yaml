@@ -22,6 +22,19 @@ services:
       CLOUDFLARE_ACCESS_AUD: ${CLOUDFLARE_ACCESS_AUD:?set the Access application audience}
       BOARD_PEOPLE: ${BOARD_PEOPLE:-}
       BOARD_INSTALLATIONS: ${BOARD_INSTALLATIONS:-}
+      BOARD_MEMBERSHIP_PHOTO: "on"
+      BOARD_MEMBERSHIP_TENANT: ${BOARD_MEMBERSHIP_TENANT:?set the approved membership tenant}
+      BOARD_MEMBERSHIP_PROJECT: ${BOARD_MEMBERSHIP_PROJECT:?set the approved membership project}
+      BOARD_MEMBERSHIP_EPOCH: ${BOARD_MEMBERSHIP_EPOCH:?set the approved membership epoch}
+      BOARD_MEMBERSHIP_ACCESS_AUD: ${BOARD_MEMBERSHIP_ACCESS_AUD:?set the exclusive photo Access audience}
+      BOARD_MEMBERSHIP_ACCESS_CLIENT_ID: ${BOARD_MEMBERSHIP_ACCESS_CLIENT_ID:?set the public photo publisher client ID}
+      BOARD_CAVERNA_API: "on"
+      BOARD_CAVERNA_API_ISSUER: https://identidad.contedi.com
+      BOARD_CAVERNA_API_JWKS_URI: https://identidad.contedi.com/jwks
+      BOARD_CAVERNA_API_AUDIENCE: https://board.contedi.com
+      BOARD_CAVERNA_API_TENANT: ${BOARD_MEMBERSHIP_TENANT:?set the approved membership tenant}
+      BOARD_CAVERNA_API_CLIENT_ID: caverna-executor
+      BOARD_CAVERNA_PERSON_BINDINGS: ${BOARD_CAVERNA_PERSON_BINDINGS:?set the approved person bindings}
     volumes:
       - board-data:/data
     healthcheck:
