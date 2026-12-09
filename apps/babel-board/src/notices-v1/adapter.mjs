@@ -115,7 +115,7 @@ function pageOf(answer, limit) {
 /** Keeps delivery order and drops from the tail until the serialized page fits: never a truncation. */
 function fitPage(items) {
   const page = [...items]
-  while (page.length > 0 && utf8Bytes(JSON.stringify({ items: page })) > LIMITS.page_bytes) page.pop()
+  while (page.length > 0 && utf8Bytes(`${JSON.stringify({ items: page })}\n`) > LIMITS.page_bytes) page.pop()
   return page
 }
 
@@ -151,13 +151,18 @@ async function readText(request) {
     }
     chunks.push(value)
   }
-  return { text: Buffer.concat(chunks).toString('utf8') }
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)) }
+  } catch {
+    return { invalidEncoding: true }
+  }
 }
 
 /** A parsed body, or the refusal the route answers: never a partially read body. */
 async function bodyOf(request) {
   const read = await readText(request)
   if (read.tooLarge) return { refusal: 'body_too_large' }
+  if (read.invalidEncoding) return { refusal: 'invalid_request' }
   try {
     return { value: JSON.parse(read.text) }
   } catch {

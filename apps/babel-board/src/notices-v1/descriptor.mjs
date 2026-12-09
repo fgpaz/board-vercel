@@ -199,7 +199,7 @@ export function noticesV1OpenApi() {
       const error = NOTICES_V1_ERRORS[code]
       responses[error.status] = {
         description: error.message,
-        content: { 'application/json': { schema: { type: 'object', additionalProperties: false, required: ['error'], properties: { error: { type: 'object', additionalProperties: false, required: ['code'], properties: { code: { enum: [code] } } } } } } },
+        content: { 'application/json': { schema: { type: 'object', additionalProperties: false, required: ['error'], properties: { error: { type: 'object', additionalProperties: false, required: ['code', 'message'], properties: { code: { enum: [code] }, message: { type: 'string', description: 'Static description of this refusal.', const: error.message } } } } } } },
       }
     }
     document[operation.path] = {

@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { createNoticesV1 } from '../src/notices-v1/adapter.mjs'
 import { syntheticBoard } from './board-port.mjs'
+import { NOTICES_V1_PULL_PATH, NOTICES_V1_CONFIRM_PATH } from '../src/notices-v1/descriptor.mjs'
 
 const config = JSON.parse(process.argv[2])
 const board = syntheticBoard(config)
@@ -50,7 +51,10 @@ const server = createServer(async (incoming, outgoing) => {
   }
   let response
   try {
-    response = await boundary.handle(new Request(new URL(incoming.url ?? '/', `http://127.0.0.1:${port}`), init))
+    const url = new URL(incoming.url ?? '/', `http://127.0.0.1:${port}`)
+    response = [NOTICES_V1_PULL_PATH, NOTICES_V1_CONFIRM_PATH].includes(url.pathname)
+      ? await boundary.handle(new Request(url, init))
+      : null
   } catch (error) {
     // The boundary is meant to answer every request; a throw is a bank failure, not a contract path.
     board.stats.threw = (board.stats.threw ?? 0) + 1
