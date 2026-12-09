@@ -33,6 +33,12 @@ Caverna aporta una foto de membresía autenticada por una audiencia Access exclu
 
 Los canales de compartir que crea `POST /babel/share` viven en el subespacio reservado `shared/v2/`: el identificador es determinista sobre el conjunto ordenado de personas. La exclusividad no depende de la ruta: una política local opt-in (`grantPolicy`) corre en la frontera autoritativa de mutación de grants de Board, antes del append condicional, y sólo acepta en ese subespacio el grant exacto de un conjunto de personas, con los permisos del share. Cualquier otra escritura ordinaria que otorgue acceso allí falla antes del commit, aunque sea concurrente; esa frontera cubre también al reconciliador de seeds y a cualquier ruta con autoridad propia. La evaluación usa las primitivas de acceso de Board sobre todo el subárbol reservado y sus reglas específicas; al reutilizar un grant existente vuelve a comprobar la exclusividad frente a los grants actuales. El contrato del canal y su alcance están en el README operativo enlazado; no se duplican aquí.
 
+## Esquemas de etiquetas
+
+El host lee `board.label-schemas` del canal exacto `config` con la convención de configuración compartida con el inbox. Si falta, no restringe publicaciones; si existe pero no se puede leer o su JSON o esquema es inválido, rechaza la publicación. Para cada publicación aplica el esquema del prefijo de canal más largo coincidente; no cambia los grants ni valida retroactivamente mensajes o cambios por la ruta de etiquetas.
+
+En `POST /messages/{id}/edit`, tanto directamente como desde el inspector, un cuerpo JSON con la propiedad `labels` se rechaza con 400 antes de modificar el mensaje. El host inspecciona como máximo 64 KiB: un cuerpo mayor recibe 413. Las demás ediciones se entregan intactas a Board para su validación y ACL.
+
 ## Frentes y consultas de raíces
 
 En el backend local, una raíz nueva marcada con la etiqueta `front` es un frente: `POST /messages`, `POST /tasks` y cada elemento de `POST /tasks/batch` exigen etiquetas `project` y `coordinator` no vacías. Si faltan, responden 400 `invalid_front`, con `front requires non-empty labels: ` seguido de los nombres faltantes en ese orden; el lote entero se rechaza. Las respuestas, adopciones, ediciones y raíces anteriores no se validan retroactivamente.

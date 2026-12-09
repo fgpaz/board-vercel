@@ -13,7 +13,8 @@ import { cavernaApiAuth } from './caverna-auth.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
-import { boardInbox, personOf, startDigest } from './inbox.mjs'
+import { boardInbox, personOf, readConfig, startDigest } from './inbox.mjs'
+import { labelPolicy } from './label-policy.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
 import { MEMBERSHIP_PATH, membershipRoute } from './board-membership-route.mjs'
@@ -86,6 +87,12 @@ const app = board({
   url: boardUrl.origin,
   ...(projection ? { finalAccess: projection.finalAccess } : {}),
   grantPolicy: shareGrantPolicy({ issuer }),
+  middleware: [labelPolicy({ readPolicy: async (internal) => {
+    const record = await readConfig(internal, 'config', 'board.label-schemas')
+    if (!record) return null
+    if (record.value === null) throw new Error('invalid board.label-schemas configuration')
+    return record.value
+  } })],
   watch: { ...receipts.watch, ...notices.watch, ...inbox.watch },
 })
 receipts.start(app)
@@ -111,13 +118,41 @@ const inspectorBoard = new Proxy(app, {
       const profile = incoming.headers.get('x-board-profile')
       if (as !== null && as !== undefined && profile) headers.set('x-board-profile', profile)
       const request = new Request(new URL(path, boardUrl.origin), { ...requestInit, headers })
-      return receipts.gone(request, await app.fetch(request), app)
+      const checked = await editBodyGuard(request)
+      return checked instanceof Response ? checked : receipts.gone(checked, await app.fetch(checked), app)
     }
     const value = Reflect.get(target, key, target)
     return typeof value === 'function' ? value.bind(target) : value
   },
 })
 const inspect = inspector({ board: inspectorBoard, basePath: '/inspect' })
+
+// Inspect only the edit body, bounded independently of Content-Length. Preserve the bytes for
+// Board's own parser and authorization; the inspector's internal requests cross this same seam.
+async function editBodyGuard(request) {
+  const path = mountRelative(new URL(request.url).pathname)
+  if (request.method !== 'POST' || !/^\/messages\/[^/]+\/edit$/.test(path) || !request.body) return request
+  const reader = request.body.getReader()
+  const chunks = []
+  let size = 0
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > 64 * 1024) {
+      await reader.cancel().catch(() => {})
+      return Response.json({ error: { code: 'invalid_request', message: 'edit body too large' } }, { status: 413 })
+    }
+    chunks.push(value)
+  }
+  const bytes = Buffer.concat(chunks, size)
+  let body
+  try { body = JSON.parse(bytes.toString('utf8')) } catch { /* Board reports malformed JSON. */ }
+  if (body !== null && typeof body === 'object' && Object.hasOwn(body, 'labels')) {
+    return Response.json({ error: { code: 'invalid_request', message: 'labels are not allowed in an edit' } }, { status: 400 })
+  }
+  return new Request(request.url, { method: request.method, headers: request.headers, signal: request.signal, body: bytes, duplex: 'half' })
+}
 
 const dbFile = join(dataDir, 'local.db')
 const backupDir = join(dataDir, 'backups')
@@ -384,7 +419,10 @@ async function dispatch(incoming, outgoing, origin) {
     const request = new Request(target, init)
     const response = target.pathname === '/inspect' || target.pathname.startsWith('/inspect/')
       ? await inspectorContext.run(request, () => inspect(request))
-      : await receipts.gone(request, await app.fetch(request), app)
+      : await (async () => {
+        const checked = await editBodyGuard(request)
+        return checked instanceof Response ? checked : receipts.gone(checked, await app.fetch(checked), app)
+      })()
     outgoing.writeHead(response.status, Object.fromEntries(response.headers))
     if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
     else outgoing.end()

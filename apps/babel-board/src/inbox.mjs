@@ -76,7 +76,7 @@ export function durationOf(value) {
 }
 
 /** The last message of a key's thread in `channel`, or null: the tenant or the personal value. */
-async function readConfig(app, channel, key) {
+export async function readConfig(app, channel, key) {
   const page = await app.threads({ channel, label: ['kind=config', `key=${key}`], limit: 50 })
   const found = page.threads.find((thread) => thread.message.labels?.kind === 'config' && thread.message.labels?.key === key && !thread.message.deleted)
   if (!found) return null
