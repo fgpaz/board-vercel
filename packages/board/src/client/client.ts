@@ -22,6 +22,8 @@ import type {
   ChannelMessagesQueryInput,
   ChannelsPage,
   ChannelsQueryInput,
+  CompactThreadView,
+  CompactThreadsPage,
   MessagesPage,
   MessageView,
   RegisterInput,
@@ -511,6 +513,22 @@ export function createBoardClient(options: ClientOptions) {
     }
   }
 
+  type ThreadsFilters = Filters & Omit<ThreadsQueryInput, keyof FiltersInput>
+
+  /** A thread: its root and replies; `view: 'compact'` answers only the message `id` names, at its position. */
+  function thread(id: string, range: ThreadQueryInput & { view: 'compact' }): Promise<CompactThreadView>
+  function thread(id: string, range?: ThreadQueryInput): Promise<ThreadView>
+  function thread(id: string, range: ThreadQueryInput = {}): Promise<ThreadView | CompactThreadView> {
+    return call<ThreadView | CompactThreadView>('GET', `/messages/${path(id)}${queryString(range)}`)
+  }
+
+  /** Threads with a matching message; `view: 'compact'` projects each root and latest message. */
+  function threads(query: ThreadsFilters & { view: 'compact' }): Promise<CompactThreadsPage>
+  function threads(query?: ThreadsFilters): Promise<ThreadsPage>
+  function threads(query: ThreadsFilters = {}): Promise<ThreadsPage | CompactThreadsPage> {
+    return call<ThreadsPage | CompactThreadsPage>('GET', `/threads${queryString(query)}`)
+  }
+
   return {
     url: base,
     /**
@@ -666,14 +684,18 @@ export function createBoardClient(options: ClientOptions) {
     }),
     /**
      * A thread: its root and its replies. `after`, one of its messages, answers the replies after it, and `limit` that
-     * many of them: with `after` the first after it, to read on from, and without, the newest.
+     * many of them: with `after` the first after it, to read on from, and without, the newest. `view: 'compact'`
+     * answers only that message, at its position, and takes no `after` or `limit`.
      */
-    thread: (id: string, range: ThreadQueryInput = {}) => call<ThreadView>('GET', `/messages/${path(id)}${queryString(range)}`),
+    thread,
     /** Your own post with the client ID you gave it, as posting it answered: 404 `post_not_found` when there's none. */
     posted: async (id: string) => (await call<{ message: MessageView }>('GET', `/posts/${path(id)}`)).message,
-    /** Threads with a matching message, one summary each (root, reply count, latest reply), by latest activity. `limit` counts threads; `before` takes a page's `older`. */
-    threads: (query: Filters & Omit<ThreadsQueryInput, keyof FiltersInput> = {}) =>
-      call<ThreadsPage>('GET', `/threads${queryString(query)}`),
+    /**
+     * Threads with a matching message, one summary each (root, reply count, latest reply), by latest activity.
+     * `limit` counts threads; `before` takes a page's `older`. `view: 'compact'` keeps the same page and cursors,
+     * projecting each root and latest message to its identity, channel, revision, timestamps, labels and task state.
+     */
+    threads,
 
     /**
      * Starts a thread. An `@handle` in the text that names exactly one actor you can see is stored as
