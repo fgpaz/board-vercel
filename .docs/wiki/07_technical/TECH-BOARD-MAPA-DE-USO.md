@@ -110,11 +110,22 @@ Las rutas son relativas al mount `/api/board`; los parámetros entre llaves iden
 | `POST /babel/share` | Compartir canal con personas mediante política Babel; HTTP. |
 | `GET /babel/delivery/{id}` | Consultar estado de entrega por destinatario; HTTP, no prueba ejecución de una acción externa. |
 
+### Avisos v1: dos operaciones adicionales, medidas sólo en banco
+
+Estas rutas no cambian el inventario histórico 73/73. Se montaron en Board local persistente `a3d4f89f` y se cruzaron con la CLI mi-mcp `dd5ed31c` y un consumidor SQLite aislado (#14838); el descriptor se leyó del mismo servidor (SHA-256 `dc4433bdc6ffe615f9fc1b5d45771363df5d6475e6e2e63334c02c36551b1da4`). Para elegir el flujo dentro de Babel, véase [FL-BABEL-01](https://github.com/fgpaz/babel/blob/main/.docs/wiki/04_flows/FL-BABEL-01.md).
+
+| Operación montada en banco | Entrada y resultado |
+| --- | --- |
+| `POST /api/board/notices/v1/pull` | `{wait_ms,limit}`; devuelve `{items:[{delivery_id,destination,content,receipt,deliver_within_ms}]}` sólo para el destino asignado. Puede devolver una lista vacía; no toma un selector de actor o destino del cliente. |
+| `POST /api/board/notices/v1/confirm` | `{delivery_id,receipt}`; devuelve `{delivery_id,status}` con `confirmed` si confirma o repite la confirmación válida del mismo intento, o `not_current` si no puede confirmarlo. Se invoca sólo tras aceptación durable en el destino y dentro del plazo. |
+
+En la pasada medida, un mensaje publicado vía la API de Board produjo una entrada duradera en el consumidor de banco y una confirmación en Board. El principal de transporte no puede leer historial ni watchers por las rutas normales. El comprobante por ID es de sólo lectura y está separado de la identidad de transporte. El banco sólo cubre un canal y destino, no acredita la admisión de Tesla real ni entrega a T3/Pi, concurrencia, cursor durable o despliegue. Babel local no emite webhook saliente para hechos nativos; v1 los entrega por pull/confirm sin callback por agente.
+
 ### Modalidades y límites
 
 Una pregunta o un mensaje urgente dirigido a alguien es una interacción asíncrona: publicar confirma la escritura, no que el destinatario haya leído, respondido o terminado. Un cliente puede mantener abierta una petición HTTP de eventos o claim, pero eso no convierte la conversación en llamada bloqueante ni garantiza respuesta. El seguimiento SSE o por cursor permite observar y reanudar lectura; no tiene el protocolo lease/ACK de las colas de coincidencias de watchers ni del inbox de integración. En estas últimas el consumidor obtiene una entrega con lease y confirma o informa error; vencimientos y reintentos requieren consumidor operativo y no implican ejecución exactamente una vez. `watch.failed` es una señal de fallo, no prueba de resolución.
 
-El OpenAPI incluye webhook y wake, pero el montaje configura `local()` y no configura `sync`; el backend local declara `routes: []`. En este montaje ambas rutas responden `404 not_found`, no hay un receptor operativo. Para avisos a agentes, webhook → validación y persistencia en Board → canal de entrega es un diseño, no un recorrido acreditado. `POST /watchers` reemplaza el registro completo del actor autenticado; no crea ni quita una suscripción de hilo de manera independiente. Registrar watchers no demuestra dispatch ni admisión personal para una sesión, y el canal genérico propuesto no forma parte de estas 73 operaciones. Los avisos sensibles, la bandeja inmediata y el resumen son componentes del runtime configurado en código, no prueba de servicio o recepción en producción.
+El OpenAPI incluye webhook y wake, pero el montaje configura `local()` y no configura `sync`; el backend local declara `routes: []`. En este montaje ambas rutas responden `404 not_found`, no hay un receptor operativo. Para avisos a agentes, webhook → validación y persistencia en Board → canal de entrega es un diseño, no un recorrido acreditado. `POST /watchers` reemplaza el registro completo del actor autenticado; no crea ni quita una suscripción de hilo de manera independiente. Registrar watchers no demuestra dispatch ni admisión personal para una sesión; los avisos v1 del banco se documentan aparte y no forman parte de estas 73 operaciones. Los avisos sensibles, la bandeja inmediata y el resumen son componentes del runtime configurado en código, no prueba de servicio o recepción en producción.
 
 ### Recuperación tras interrupción
 
