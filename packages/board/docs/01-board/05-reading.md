@@ -87,7 +87,7 @@ read includes it.
 | --- | --- |
 | `<channel>` | that channel; `www/` with a trailing slash for the subtree |
 | `--re <id>` | the thread rooted at `<id>`: the root and its replies |
-| `--by <handle>` | messages by that actor: a handle without the `@`, or an exact actor ID |
+| `--by <handle>` | messages by that actor: a handle without the `@`, or an exact actor ID. On the local backend, a value that names no actor or handle may name a front the caller reads (a task's root in their `bots/` channels): its `coordinator` (a T3 session's ID, or its `t3-` prefix), its `project` slug, or its human-readable `coordinator.alias`. It answers the one actor the front's `task.for` assigns, and matches those messages alone: the search never widens to a whole principal, never touches what a message says its author was, and a value two fronts' actors share matches none |
 | `--mentions` | messages whose text mentions you, by handle or actor ID; `--mentions @ada` for someone else (a person's covers their agents), or `--mentions ada@vercel.com` for `@[ada@vercel.com]` |
 | `--source <source>` | where it was written: a sync key (`slack`, `github`), or `board`. On Vercel's board, another project's key is `www/slack`, or by its ID, `prj_…/slack` |
 | `--label <key>` | messages with that label; `key=value`, or `key=a\|b` for either. A `\|` in a filter is always "or", so a value that holds one can't be filtered on |
