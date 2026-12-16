@@ -13,7 +13,7 @@ const message = {
     from: nullableString, createdAt: string, editedAt: nullableString, deleted: { type: 'boolean' }, undelivered: object,
     attachments: { type: 'array', items: object }, links: { type: 'array', items: object },
     version: { type: 'integer' }, revision: { type: 'integer' }, author: { type: ['object', 'null'], additionalProperties: true },
-    blocks: { type: 'array', items: object }, task: object, schedule: object, blind: { const: true },
+    blocks: { type: 'array', items: object }, task: { type: 'object', additionalProperties: true, properties: { readyTransition: { anyOf: [{ type: 'null' }, { type: 'object', required: ['cursor', 'stamp'], properties: { cursor: { type: 'string', pattern: '^(0|[1-9][0-9]*)$' }, stamp: string }, additionalProperties: false }] } } }, schedule: object, blind: { const: true },
   },
   additionalProperties: true,
 }
