@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { carried } from './carried.ts'
 import type { z } from 'zod'
 import type { ActorView, CompactMessageView, Filters, LinkView, MessageView, BoardEventView, TaskView } from '../api/routes.ts'
@@ -120,7 +119,7 @@ export const indexOf = (value: string): number | null => (/^(0|[1-9]\d{0,15})$/.
 export function taskView(task: Task): TaskView {
   const { needs, claim, readyEvidence, ...shown } = task
   const readyTransition = task.state === 'ready' && task.for !== null && readyEvidence
-    ? { cursor: ref(readyEvidence.index), stamp: createHash('sha256').update(JSON.stringify(['board.ready-transition.v1', readyEvidence.index, readyEvidence.eventId])).digest('hex') }
+    ? { cursor: ref(readyEvidence.index), stamp: readyEvidence.stamp }
     : null
   return {
     ...shown,
