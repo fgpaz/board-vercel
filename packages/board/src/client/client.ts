@@ -1,3 +1,4 @@
+import { goalRefs, isObjective, linksObjective } from './objectives.ts'
 import type {
   ActorView,
   BoardEventView,
@@ -20,6 +21,7 @@ import type {
   PrincipalInput,
   MatchView,
   ChannelMessagesQueryInput,
+  CompactThreadView,
   ChannelsPage,
   ChannelsQueryInput,
   MessagesPage,
@@ -511,6 +513,64 @@ export function createBoardClient(options: ClientOptions) {
     }
   }
 
+  // Only top-level Markdown list declarations count, never prose, quotations or code.
+  function criterionDeclarations(text: string, prefix: string): { key: string; title: string }[] {
+    const found: { key: string; title: string }[] = []
+    let fence: { char: string; length: number } | null = null
+    for (const line of text.split(/\r?\n/)) {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+      if (marker) {
+        if (!fence) fence = { char: marker[0]!, length: marker.length }
+        else if (marker[0] === fence.char && marker.length >= fence.length && /^ {0,3}(?:`+|~+)\s*$/.test(line)) fence = null
+        continue
+      }
+      if (fence) continue
+      const match = /^ {0,3}[-*+] +\*\*([A-Z]+[0-9]+)\s*·\s*([^*\n]+?)\*\*(?:\s|$)/.exec(line)
+      if (match && /^([A-Z]+)[0-9]+$/.exec(match[1]!)?.[1] === prefix) found.push({ key: match[1]!, title: match[2]!.trim() })
+    }
+    const counts = new Map<string, number>()
+    for (const item of found) counts.set(item.key, (counts.get(item.key) ?? 0) + 1)
+    return found.filter((item) => counts.get(item.key) === 1)
+  }
+
+  async function indexedNote(channel: string, rootId: string, prefix: string): Promise<{ root: MessageView; note: MessageView } | null> {
+    let readingPrevious = false
+    try {
+      const { message: root } = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ limit: 1 })}`)
+      const validRoot = (message: MessageView) => message.id === rootId && message.re === null && message.channel === channel && !message.deleted && message.author?.verified === true && message.nativeText === true
+      if (!validRoot(root) || !root.labels.scope_index) return null
+      const entries = root.labels.scope_index.split(',').map((entry) => entry.trim().split(':'))
+      if (entries.some((entry) => entry.length !== 4 || !/^[A-Z]+$/.test(entry[0]!) || !entry[1] || !entry[2] || !/^[0-9]+$/.test(entry[3]!))) return null
+      const matches = entries.filter((entry) => entry[0] === prefix)
+      if (matches.length !== 1) return null
+      const [, previous, noteId, revision] = matches[0]!
+      readingPrevious = true
+      const page = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ after: previous, limit: 1 })}`)
+      const current = page.message
+      const note = page.replies[0]
+      if (!validRoot(current) || current.revision !== root.revision || current.labels.scope_index !== root.labels.scope_index || !note || note.id !== noteId || String(note.revision) !== revision || note.re !== root.id || note.channel !== channel || note.deleted || note.author?.verified !== true || note.nativeText !== true || note.by.principal !== root.by.principal || note.labels.kind !== 'note' || note.labels.scope !== prefix || note.labels.scope_front !== root.id) return null
+      return { root, note }
+    } catch (error) {
+      if (error instanceof BoardError && (error.status === 403 || error.status === 404 || (readingPrevious && error.status === 400 && (error.code === 'invalid_request' || error.code === 'invalid_after')))) return null
+      throw error
+    }
+  }
+
+  async function objectiveIndex(channel: string, rootId: string, key: string) {
+    const prefix = /^([A-Z]+)[0-9]+$/.exec(key)?.[1]
+    if (!prefix) return null
+    const index = await indexedNote(channel, rootId, prefix)
+    if (!index || !criterionDeclarations(index.note.text, prefix).some((item) => item.key === key)) return null
+    return { ...index, key }
+  }
+
+  const indexAnchor = (index: NonNullable<Awaited<ReturnType<typeof objectiveIndex>>>) => ({
+    channel: index.root.channel, rootId: index.root.id, rootRevision: index.root.revision,
+    key: index.key, noteId: index.note.id, noteRevision: index.note.revision,
+  })
+  const sameIndexAnchor = (a: ReturnType<typeof indexAnchor>, b: ReturnType<typeof indexAnchor>) =>
+    a.channel === b.channel && a.rootId === b.rootId && a.rootRevision === b.rootRevision && a.key === b.key && a.noteId === b.noteId && a.noteRevision === b.noteRevision
+
   return {
     url: base,
     /**
@@ -711,6 +771,91 @@ export function createBoardClient(options: ClientOptions) {
      * root's, and its root's `task` says its state, whose it is, what it waits for, and who holds
      * it. A board that keeps no tasks fails each of these with 501 `no_tasks`.
      */
+    /** Cursors belong to unfiltered native pages. A full page must be followed even if no rows match. */
+    objectives: {
+      index: objectiveIndex,
+      /** Verified criterion declarations for this exact index root, or null if its snapshot is unavailable. */
+      async indexCriteria(channel: string, rootId: string) {
+        try {
+          const { message: root } = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ limit: 1 })}`)
+          if (root.id !== rootId || root.re !== null || root.channel !== channel || root.deleted || !root.labels.scope_index) return null
+          const entries = root.labels.scope_index.split(',').map((entry) => entry.trim().split(':'))
+          if (entries.some((entry) => entry.length !== 4 || !/^[A-Z]+$/.test(entry[0]!) || !entry[1] || !entry[2] || !/^[0-9]+$/.test(entry[3]!)) || new Set(entries.map((entry) => entry[0])).size !== entries.length) return null
+          const criteria: { key: string; title: string; note: MessageView; anchor: ReturnType<typeof indexAnchor> }[] = []
+          for (const entry of entries) {
+            const prefix = entry[0]!
+            const index = await indexedNote(channel, rootId, prefix)
+            if (!index || index.root.revision !== root.revision || index.root.labels.scope_index !== root.labels.scope_index) return null
+            for (const item of criterionDeclarations(index.note.text, prefix)) criteria.push({ ...item, note: index.note, anchor: indexAnchor({ ...index, key: item.key }) })
+          }
+          // Revalidate every cited note after collecting the snapshot.
+          for (const entry of entries) {
+            const current = await indexedNote(channel, rootId, entry[0]!)
+            if (!current || current.root.revision !== root.revision || current.root.labels.scope_index !== root.labels.scope_index) return null
+          }
+          return { root, criteria }
+        } catch (error) {
+          if (error instanceof BoardError && (error.status === 403 || error.status === 404)) return null
+          throw error
+        }
+      },
+      async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> = {}, expected?: ReturnType<typeof indexAnchor>) {
+        const index = await objectiveIndex(channel, rootId, key)
+        if (!index) return null
+        const anchor = indexAnchor(index)
+        if (expected && !sameIndexAnchor(anchor, expected)) return null
+        const { after, limit, state, owner, for: assignee, needs, by, to } = query
+        const page = await call<TasksPage>('GET', `/tasks${queryString({ after, limit, state, owner, for: assignee, needs, by, to, channel })}`)
+        const current = await objectiveIndex(channel, rootId, key)
+        if (!current || !sameIndexAnchor(anchor, indexAnchor(current))) return null
+        const more = page.tasks.length === (limit ?? 50)
+        if (more && (!page.cursor || page.cursor === (after ?? '0'))) throw new Error('task cursor did not advance')
+        return { ...page, anchor, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => !!message.task && !message.deleted && message.channel === channel && goalRefs(message.labels.goal).includes(key) && (message.labels.scope_root === rootId || (message.id === rootId && !!message.labels.scope_index))) }
+      },
+      list: async (channel: string, query: Omit<ChannelMessagesQueryInput, 'channel'> = {}) => {
+        const after = query.after ?? '0'
+        const page = await call<MessagesPage>('GET', `/messages${queryString({ channel, ...query, after })}`)
+        const more = page.messages.length === (query.limit ?? 50)
+        if (more && (!page.cursor || page.cursor === after)) throw new Error('message cursor did not advance')
+        return { ...page, more, objectives: page.messages.filter((message) => isObjective(message) || (!message.deleted && message.re === null && !!message.labels.scope_index)) }
+      },
+      /** Resolve the exact message, not the root returned by a normal thread read. */
+      get: async (channel: string, id: string) => {
+        const compact = (await call<CompactThreadView>('GET', `/messages/${path(id)}?view=compact`)).message
+        if (compact.id !== id || compact.channel !== channel || compact.deleted) throw new Error('note unavailable')
+        const root = compact.re ?? compact.id
+        let after = root
+        for (let n = 0; n < 100; n++) {
+          const page = await call<ThreadView>('GET', `/messages/${path(root)}${queryString({ after, limit: 100 })}`)
+          const note = page.message.id === id ? page.message : page.replies.find((reply) => reply.id === id)
+          if (note) {
+            if (note.channel !== channel || note.revision !== compact.revision || !isObjective(note)) throw new Error('note changed or is not a scope note')
+            const again = (await call<CompactThreadView>('GET', `/messages/${path(id)}?view=compact`)).message
+            if (again.id !== id || again.channel !== channel || again.deleted || again.revision !== note.revision || again.labels.kind !== 'note' || again.labels.intake !== 'scope') throw new Error('note changed or is unavailable')
+            return note
+          }
+          if (page.replies.length < 100) break
+          // A thread's cursor is the log position, not a reply ID accepted by `after`.
+          const next = page.replies.at(-1)!.id
+          if (next === after) throw new Error('thread cursor did not advance')
+          after = next
+        }
+        throw new Error('exact note unresolved within read limit')
+      },
+      tasks: async (objective: MessageView, query: Omit<TasksQueryInput, 'channel' | 'label'> = {}) => {
+        if (!isObjective(objective)) throw new Error('objective is not a live scope note')
+        const current = await call<CompactThreadView>('GET', `/messages/${path(objective.id)}?view=compact`)
+        const note = current.message
+        if (note.id !== objective.id || note.channel !== objective.channel || note.revision !== objective.revision || note.deleted || note.labels.kind !== 'note' || note.labels.intake !== 'scope') throw new Error('objective is stale or unavailable')
+        const page = await call<TasksPage>('GET', `/tasks${queryString({ ...query, channel: objective.channel })}`)
+        const again = (await call<CompactThreadView>('GET', `/messages/${path(objective.id)}?view=compact`)).message
+        if (again.id !== objective.id || again.channel !== objective.channel || again.revision !== objective.revision || again.deleted || again.labels.kind !== 'note' || again.labels.intake !== 'scope') throw new Error('objective is stale or unavailable')
+        const more = page.tasks.length === (query.limit ?? 50)
+        if (more && (!page.cursor || page.cursor === query.after)) throw new Error('task cursor did not advance')
+        return { ...page, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => linksObjective(message, objective)) }
+      },
+      refs: (task: MessageView) => goalRefs(task.labels.goal),
+    },
     tasks: {
       /**
        * Tasks, oldest first, each as its thread's summary: open ones (`waiting`, `ready`, `claimed`,
