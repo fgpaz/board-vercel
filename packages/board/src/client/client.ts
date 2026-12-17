@@ -538,6 +538,13 @@ export function createBoardClient(options: ClientOptions) {
     }
   }
 
+  const indexAnchor = (index: NonNullable<Awaited<ReturnType<typeof objectiveIndex>>>) => ({
+    channel: index.root.channel, rootId: index.root.id, rootRevision: index.root.revision,
+    key: index.key, noteId: index.note.id, noteRevision: index.note.revision,
+  })
+  const sameIndexAnchor = (a: ReturnType<typeof indexAnchor>, b: ReturnType<typeof indexAnchor>) =>
+    a.channel === b.channel && a.rootId === b.rootId && a.rootRevision === b.rootRevision && a.key === b.key && a.noteId === b.noteId && a.noteRevision === b.noteRevision
+
   return {
     url: base,
     /**
@@ -741,13 +748,18 @@ export function createBoardClient(options: ClientOptions) {
     /** Cursors belong to unfiltered native pages. A full page must be followed even if no rows match. */
     objectives: {
       index: objectiveIndex,
-      async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> = {}) {
-        if (!await objectiveIndex(channel, rootId, key)) return null
+      async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> = {}, expected?: ReturnType<typeof indexAnchor>) {
+        const index = await objectiveIndex(channel, rootId, key)
+        if (!index) return null
+        const anchor = indexAnchor(index)
+        if (expected && !sameIndexAnchor(anchor, expected)) return null
         const { after, limit, state, owner, for: assignee, needs, by, to } = query
         const page = await call<TasksPage>('GET', `/tasks${queryString({ after, limit, state, owner, for: assignee, needs, by, to, channel })}`)
+        const current = await objectiveIndex(channel, rootId, key)
+        if (!current || !sameIndexAnchor(anchor, indexAnchor(current))) return null
         const more = page.tasks.length === (limit ?? 50)
         if (more && (!page.cursor || page.cursor === (after ?? '0'))) throw new Error('task cursor did not advance')
-        return { ...page, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => !!message.task && !message.deleted && message.channel === channel && goalRefs(message.labels.goal).includes(key) && (message.labels.scope_root === rootId || (message.id === rootId && !!message.labels.scope_index))) }
+        return { ...page, anchor, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => !!message.task && !message.deleted && message.channel === channel && goalRefs(message.labels.goal).includes(key) && (message.labels.scope_root === rootId || (message.id === rootId && !!message.labels.scope_index))) }
       },
       list: async (channel: string, query: Omit<ChannelMessagesQueryInput, 'channel'> = {}) => {
         const after = query.after ?? '0'
@@ -785,6 +797,8 @@ export function createBoardClient(options: ClientOptions) {
         const note = current.message
         if (note.id !== objective.id || note.channel !== objective.channel || note.revision !== objective.revision || note.deleted || note.labels.kind !== 'note' || note.labels.intake !== 'scope') throw new Error('objective is stale or unavailable')
         const page = await call<TasksPage>('GET', `/tasks${queryString({ ...query, channel: objective.channel })}`)
+        const again = (await call<CompactThreadView>('GET', `/messages/${path(objective.id)}?view=compact`)).message
+        if (again.id !== objective.id || again.channel !== objective.channel || again.revision !== objective.revision || again.deleted || again.labels.kind !== 'note' || again.labels.intake !== 'scope') throw new Error('objective is stale or unavailable')
         const more = page.tasks.length === (query.limit ?? 50)
         if (more && (!page.cursor || page.cursor === query.after)) throw new Error('task cursor did not advance')
         return { ...page, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => linksObjective(message, objective)) }

@@ -12,7 +12,7 @@ export function Objectives() {
   const [channel, setChannel] = useState(params.get('channel') ?? '')
   const [notes, setNotes] = useState<MessageView[]>([])
   const [selected, setSelected] = useState<MessageView | null>(null)
-  const [indexed, setIndexed] = useState<{ root: string; key: string } | null>(null)
+  const [indexed, setIndexed] = useState<board.ObjectiveIndexAnchor | null>(null)
   const [tasks, setTasks] = useState<MessageView[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
   const [taskCursor, setTaskCursor] = useState<string | null>(null)
@@ -27,12 +27,11 @@ export function Objectives() {
           if (!root) throw new Error('missing root')
           const index = await board.objectiveIndex(channel, root, requested)
           if (!index) throw new Error('unavailable')
-          const page = await board.objectiveIndexTasks(channel, root, requested)
+          const anchor: board.ObjectiveIndexAnchor = { channel, rootId: root, rootRevision: index.root.revision, key: requested, noteId: index.note.id, noteRevision: index.note.revision }
+          const page = await board.objectiveIndexTasks(channel, root, requested, undefined, anchor)
           if (!page) throw new Error('unavailable')
-          const current = await board.objectiveIndex(channel, root, requested)
-          if (!current || current.note.id !== index.note.id || current.note.revision !== index.note.revision || current.root.revision !== index.root.revision) throw new Error('changed')
           if (generation.current !== run) return
-          setNotes([index.note]); setSelected(index.note); setIndexed({ root, key: requested })
+          setNotes([index.note]); setSelected(index.note); setIndexed(page.anchor)
           setTasks(page.tasks.map((t) => t.message)); setTaskCursor(page.more ? page.cursor : null); setError('')
         } else {
           const note = await board.objectiveGet(channel, requested)
@@ -57,11 +56,11 @@ export function Objectives() {
       setCursor(page.more ? page.cursor : null); setError('')
     } catch { if (generation.current === run) setError('Objectives are unavailable.') }
   }
-  async function open(note: MessageView, after?: string, index: { root: string; key: string } | null = null) {
+  async function open(note: MessageView, after?: string, index: board.ObjectiveIndexAnchor | null = null) {
     const run = ++generation.current
     if (!after) { setSelected(null); setIndexed(null); setTasks([]); setTaskCursor(null) }
     try {
-      const page = index ? await board.objectiveIndexTasks(channel, index.root, index.key, after) : await board.objectiveTasks(note, after)
+      const page = index ? await board.objectiveIndexTasks(channel, index.rootId, index.key, after, index) : await board.objectiveTasks(note, after)
       if (!page) throw new Error('unavailable')
       if (generation.current !== run) return
       setSelected(note); setIndexed(index)
