@@ -146,6 +146,7 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
       // Released, settled, held, or claimed again since: this claim is over already.
       if (!root || !task || task.state !== 'claimed' || task.epoch !== epoch) return { position, events: [] }
       const until = Date.parse(task.claim!.until)
+      if (until !== at) return { position, events: [] }
       if (until - Date.now() > EARLY_MS) {
         // Renewed, with a timer of its own; or delivered early, and it waits again.
         if (until === at) read.early = task.claim!.until
@@ -489,6 +490,20 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
     server,
     bind: (binding: { writes: WriteContext }) => {
       bound = binding.writes
+    },
+    /** Re-arm the local scheduler after its process lost the timers, before serving requests. */
+    async recoverLeases() {
+      if (!options.scheduler) return
+      const recovery = randomBytes(16).toString('hex')
+      for (let after = 0; ; ) {
+        const page = await writes().reads.roots({ labels: [{ key: TASK_LABEL, values: ['claimed'] }] }, { after, limit: PAGE })
+        for (const { root } of page.threads) {
+          const task = root.task
+          if (task?.state === 'claimed' && task.claim) await arm(root.id, task.epoch, task.claim.until, `recover-${recovery}`)
+        }
+        if (page.threads.length < PAGE) return
+        after = page.threads.at(-1)!.root.id
+      }
     },
 
     /**

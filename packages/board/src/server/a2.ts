@@ -1440,6 +1440,7 @@ function build(options: A2Options, binding: BoardBinding) {
   return {
     methods,
     schedules,
+    tasks,
     trust: access.trust,
     /** The scheduler's callback, for every A2 server behind the board. */
     scheduler: options.scheduler
@@ -1495,6 +1496,8 @@ export function a2(options: A2Options) {
       // It builds now, and connects when it's first used.
       built = build(options, given)
     },
+    /** Re-arm persisted claims when the in-process scheduler starts with no timers. */
+    recoverLeases: () => now().tasks.recoverLeases(),
     /** The scheduler's callback. A board without a scheduler answers 404. */
     scheduler: (request: Request): Promise<Response> => delivery.run(true, async () => (await ready()).scheduler(request)),
     /** The A2 servers behind this board, to share one scheduler with other A2 servers. */
@@ -1514,7 +1517,7 @@ export function a2(options: A2Options) {
     },
   }
   // What tests and tools look at stays out of a spread, so `{ ...a2(), delete }` is a backend too.
-  for (const key of ['servers', 'session', 'store', 'canary']) Object.defineProperty(backend, key, { enumerable: false })
+  for (const key of ['servers', 'session', 'store', 'canary', 'recoverLeases']) Object.defineProperty(backend, key, { enumerable: false })
   return backend satisfies Backend
 }
 
