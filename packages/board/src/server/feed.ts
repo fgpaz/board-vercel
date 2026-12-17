@@ -174,6 +174,7 @@ export function view(message: Message, actors: ActorsState, reader: Reader): Mes
     author: actorView(actors, message.by.actor),
     // Written on the board, so checked when it was: what a sync brought in, a whole message or an
     // edit of one, is a platform's text.
+    ...(message.from === null && !platformText ? { nativeText: true as const } : {}),
     blocks: message.from === null && !platformText ? blocksIn(message.text) : [],
   }
 }

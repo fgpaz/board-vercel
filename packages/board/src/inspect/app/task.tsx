@@ -86,6 +86,13 @@ export function TaskLine({ root, state }: { root: TaskRoot; state: State }) {
   return (
     <div className="task-line" {...nativeMenu}>
       <StateMark state={current} />
+      {board.objectiveRefs(root).map((id) => {
+        const symbolic = /^[A-Z]+[0-9]+$/.test(id)
+        const scopeRoot = root.labels.scope_root || (root.labels.scope_index ? root.id : '')
+        const query = new URLSearchParams({ channel: root.channel, goal: id })
+        if (symbolic && scopeRoot) query.set('scope_root', scopeRoot)
+        return <Link key={id} to={`/objectives?${query}`} title="Unverified goal reference">objective {symbolic ? id : `#${id}`}</Link>
+      })}
       {current === 'claimed' && task.claim && (
         <>
           <span>by {nameOf(state, task.claim.actor)}</span>
