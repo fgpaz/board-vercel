@@ -88,7 +88,7 @@ function unwritable(error: unknown): string {
  * (whatever `board({ team })` says: there's one team here),
  * its attachments next to it, and a scheduler whose timers run here, so schedules send, and
  * watchers and sync retry, while the process runs. `memory` keeps it all in memory, for tests.
- * A restart drops pending timers, so it's for development, `vb serve`, tests, and working offline,
+ * A restart drops pending timers; persisted task claims are re-armed on open. It's for development, `vb serve`, tests, and working offline,
  * never serverless functions.
  */
 export function local(options: LocalOptions = {}): LocalBackend {
@@ -136,6 +136,14 @@ export function local(options: LocalOptions = {}): LocalBackend {
       }
       const backend = a2({ store, scheduler, blob, ...(canaryNotice === undefined ? {} : { canary: canaryNotice }) })
       backend.bind(bound)
+      try {
+        await backend.recoverLeases()
+      } catch (error) {
+        scheduler.stop()
+        await stopSweep()
+        await store.close()
+        throw error
+      }
       return { backend, store, scheduler, blob, stopSweep }
     })()
     opening.catch(() => (opening = null))
