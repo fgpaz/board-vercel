@@ -513,8 +513,41 @@ export function createBoardClient(options: ClientOptions) {
     }
   }
 
+  async function objectiveIndex(channel: string, rootId: string, key: string): Promise<{ root: MessageView; note: MessageView; key: string } | null> {
+    const prefix = /^([A-Z]+)[0-9]+$/.exec(key)?.[1]
+    if (!prefix) return null
+    let readingPrevious = false
+    try {
+      const { message: root } = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ limit: 1 })}`)
+      const validRoot = (message: MessageView) => message.id === rootId && message.re === null && message.channel === channel && !message.deleted && message.author?.verified === true && message.nativeText === true
+      if (!validRoot(root) || !root.labels.scope_index) return null
+      const entries = root.labels.scope_index.split(',').map((entry) => entry.trim().split(':'))
+      if (entries.some((entry) => entry.length !== 4 || !/^[A-Z]+$/.test(entry[0]!) || !entry[1] || !entry[2] || !/^[0-9]+$/.test(entry[3]!))) return null
+      const matches = entries.filter((entry) => entry[0] === prefix)
+      if (matches.length !== 1) return null
+      const [, previous, noteId, revision] = matches[0]!
+      readingPrevious = true
+      const page = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ after: previous, limit: 1 })}`)
+      const current = page.message
+      const note = page.replies[0]
+      if (!validRoot(current) || current.revision !== root.revision || current.labels.scope_index !== root.labels.scope_index || !note || note.id !== noteId || String(note.revision) !== revision || note.re !== root.id || note.channel !== channel || note.deleted || note.author?.verified !== true || note.nativeText !== true || note.by.principal !== root.by.principal || note.labels.kind !== 'note' || note.labels.scope !== key || note.labels.scope_front !== root.id) return null
+      return { root, note, key }
+    } catch (error) {
+      if (error instanceof BoardError && (error.status === 403 || error.status === 404 || (readingPrevious && error.status === 400 && (error.code === 'invalid_request' || error.code === 'invalid_after')))) return null
+      throw error
+    }
+  }
+
   return {
     url: base,
+    objectives: {
+      index: objectiveIndex,
+      async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> & { label?: Record<string, string> | string[]; latest?: boolean } = {}): Promise<TasksPage | null> {
+        if (!await objectiveIndex(channel, rootId, key)) return null
+        const page = await call<TasksPage>('GET', `/tasks${queryString({ ...query, channel })}`)
+        return { ...page, tasks: page.tasks.filter(({ message }) => message.channel === channel && (message.labels.goal ?? '').split(',').map((token) => token.trim()).includes(key) && (message.labels.scope_root === rootId || (message.id === rootId && !!message.labels.scope_index))) }
+      },
+    },
     /**
      * The board's HTTP API with this client's credentials, and the response as
      * the board sent it, errors included: for proxies like `vb inspect`.
