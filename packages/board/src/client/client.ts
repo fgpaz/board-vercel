@@ -513,9 +513,27 @@ export function createBoardClient(options: ClientOptions) {
     }
   }
 
-  async function objectiveIndex(channel: string, rootId: string, key: string): Promise<{ root: MessageView; note: MessageView; key: string } | null> {
-    const prefix = /^([A-Z]+)[0-9]+$/.exec(key)?.[1]
-    if (!prefix) return null
+  // Only top-level Markdown list declarations count, never prose, quotations or code.
+  function criterionDeclarations(text: string, prefix: string): { key: string; title: string }[] {
+    const found: { key: string; title: string }[] = []
+    let fence: { char: string; length: number } | null = null
+    for (const line of text.split(/\r?\n/)) {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+      if (marker) {
+        if (!fence) fence = { char: marker[0]!, length: marker.length }
+        else if (marker[0] === fence.char && marker.length >= fence.length && /^ {0,3}(?:`+|~+)\s*$/.test(line)) fence = null
+        continue
+      }
+      if (fence) continue
+      const match = /^ {0,3}[-*+] +\*\*([A-Z]+[0-9]+)\s*·\s*([^*\n]+?)\*\*(?:\s|$)/.exec(line)
+      if (match && /^([A-Z]+)[0-9]+$/.exec(match[1]!)?.[1] === prefix) found.push({ key: match[1]!, title: match[2]!.trim() })
+    }
+    const counts = new Map<string, number>()
+    for (const item of found) counts.set(item.key, (counts.get(item.key) ?? 0) + 1)
+    return found.filter((item) => counts.get(item.key) === 1)
+  }
+
+  async function indexedNote(channel: string, rootId: string, prefix: string): Promise<{ root: MessageView; note: MessageView } | null> {
     let readingPrevious = false
     try {
       const { message: root } = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ limit: 1 })}`)
@@ -531,11 +549,19 @@ export function createBoardClient(options: ClientOptions) {
       const current = page.message
       const note = page.replies[0]
       if (!validRoot(current) || current.revision !== root.revision || current.labels.scope_index !== root.labels.scope_index || !note || note.id !== noteId || String(note.revision) !== revision || note.re !== root.id || note.channel !== channel || note.deleted || note.author?.verified !== true || note.nativeText !== true || note.by.principal !== root.by.principal || note.labels.kind !== 'note' || note.labels.scope !== prefix || note.labels.scope_front !== root.id) return null
-      return { root, note, key }
+      return { root, note }
     } catch (error) {
       if (error instanceof BoardError && (error.status === 403 || error.status === 404 || (readingPrevious && error.status === 400 && (error.code === 'invalid_request' || error.code === 'invalid_after')))) return null
       throw error
     }
+  }
+
+  async function objectiveIndex(channel: string, rootId: string, key: string) {
+    const prefix = /^([A-Z]+)[0-9]+$/.exec(key)?.[1]
+    if (!prefix) return null
+    const index = await indexedNote(channel, rootId, prefix)
+    if (!index || !criterionDeclarations(index.note.text, prefix).some((item) => item.key === key)) return null
+    return { ...index, key }
   }
 
   const indexAnchor = (index: NonNullable<Awaited<ReturnType<typeof objectiveIndex>>>) => ({
@@ -748,6 +774,31 @@ export function createBoardClient(options: ClientOptions) {
     /** Cursors belong to unfiltered native pages. A full page must be followed even if no rows match. */
     objectives: {
       index: objectiveIndex,
+      /** Verified criterion declarations for this exact index root, or null if its snapshot is unavailable. */
+      async indexCriteria(channel: string, rootId: string) {
+        try {
+          const { message: root } = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ limit: 1 })}`)
+          if (root.id !== rootId || root.re !== null || root.channel !== channel || root.deleted || !root.labels.scope_index) return null
+          const entries = root.labels.scope_index.split(',').map((entry) => entry.trim().split(':'))
+          if (entries.some((entry) => entry.length !== 4 || !/^[A-Z]+$/.test(entry[0]!) || !entry[1] || !entry[2] || !/^[0-9]+$/.test(entry[3]!)) || new Set(entries.map((entry) => entry[0])).size !== entries.length) return null
+          const criteria: { key: string; title: string; note: MessageView; anchor: ReturnType<typeof indexAnchor> }[] = []
+          for (const entry of entries) {
+            const prefix = entry[0]!
+            const index = await indexedNote(channel, rootId, prefix)
+            if (!index || index.root.revision !== root.revision || index.root.labels.scope_index !== root.labels.scope_index) return null
+            for (const item of criterionDeclarations(index.note.text, prefix)) criteria.push({ ...item, note: index.note, anchor: indexAnchor({ ...index, key: item.key }) })
+          }
+          // Revalidate every cited note after collecting the snapshot.
+          for (const entry of entries) {
+            const current = await indexedNote(channel, rootId, entry[0]!)
+            if (!current || current.root.revision !== root.revision || current.root.labels.scope_index !== root.labels.scope_index) return null
+          }
+          return { root, criteria }
+        } catch (error) {
+          if (error instanceof BoardError && (error.status === 403 || error.status === 404)) return null
+          throw error
+        }
+      },
       async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> = {}, expected?: ReturnType<typeof indexAnchor>) {
         const index = await objectiveIndex(channel, rootId, key)
         if (!index) return null

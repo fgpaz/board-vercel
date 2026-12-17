@@ -463,6 +463,7 @@ export async function saveAttachment(attachment: Attachment) {
 export const objectivePage = (channel: string, after?: string) => team.objectives.list(channel, { limit: 100, ...(after ? { after } : {}) })
 export const objectiveGet = (channel: string, id: string) => team.objectives.get(channel, id)
 export const objectiveIndex = (channel: string, root: string, key: string) => team.objectives.index(channel, root, key)
+export const objectiveIndexCriteria = (channel: string, root: string) => team.objectives.indexCriteria(channel, root)
 export type ObjectiveIndexAnchor = NonNullable<Awaited<ReturnType<typeof team.objectives.indexTasks>>>['anchor']
 export const objectiveIndexTasks = (channel: string, root: string, key: string, after?: string, expected?: ObjectiveIndexAnchor) => team.objectives.indexTasks(channel, root, key, { state: 'all', limit: 100, ...(after ? { after } : {}) }, expected)
 export const objectiveTasks = (objective: MessageView, after?: string) => team.objectives.tasks(objective, { state: 'all', limit: 100, ...(after ? { after } : {}) })
