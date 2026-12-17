@@ -86,6 +86,7 @@ export function TaskLine({ root, state }: { root: TaskRoot; state: State }) {
   return (
     <div className="task-line" {...nativeMenu}>
       <StateMark state={current} />
+      {board.objectiveRefs(root).map((id) => <Link key={id} to={`/objectives?channel=${encodeURIComponent(root.channel)}&goal=${encodeURIComponent(id)}`} title="Unverified goal reference">objective #{id}</Link>)}
       {current === 'claimed' && task.claim && (
         <>
           <span>by {nameOf(state, task.claim.actor)}</span>

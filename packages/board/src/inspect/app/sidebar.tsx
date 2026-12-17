@@ -74,6 +74,7 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
           <span className="name">tasks</span>
           {open !== null && open > 0 && <span className="count">{open}</span>}
         </Link>
+        <Link to="/objectives" className="item" current={current.view === 'objectives'}><span>objectives</span></Link>
         <h2>
           channels
           <button className="tool" title="new channel" onClick={() => setAdding(true)}>

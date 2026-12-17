@@ -1,3 +1,4 @@
+import { goalRefs, isObjective, linksObjective } from './objectives.ts'
 import type {
   ActorView,
   BoardEventView,
@@ -20,6 +21,7 @@ import type {
   PrincipalInput,
   MatchView,
   ChannelMessagesQueryInput,
+  CompactThreadView,
   ChannelsPage,
   ChannelsQueryInput,
   MessagesPage,
@@ -711,6 +713,24 @@ export function createBoardClient(options: ClientOptions) {
      * root's, and its root's `task` says its state, whose it is, what it waits for, and who holds
      * it. A board that keeps no tasks fails each of these with 501 `no_tasks`.
      */
+    /** Bounded native objective reads. Cursors and limits belong to the underlying reads;
+     * a filtered page can be empty even when later pages contain matches. Legacy scope
+     * indexes are not resolved by these methods. */
+    objectives: {
+      list: async (channel: string, query: Omit<ChannelMessagesQueryInput, 'channel'> = {}) => {
+        const page = await call<MessagesPage>('GET', `/messages${queryString({ channel, ...query })}`)
+        return { ...page, objectives: page.messages.filter(isObjective) }
+      },
+      tasks: async (objective: MessageView, query: Omit<TasksQueryInput, 'channel' | 'label'> = {}) => {
+        if (!isObjective(objective)) throw new Error('objective is not a live scope note')
+        const current = await call<CompactThreadView>('GET', `/messages/${path(objective.id)}?view=compact`)
+        const note = current.message
+        if (note.id !== objective.id || note.channel !== objective.channel || note.revision !== objective.revision || note.deleted || note.labels.kind !== 'note' || note.labels.intake !== 'scope') throw new Error('objective is stale or unavailable')
+        const page = await call<TasksPage>('GET', `/tasks${queryString({ ...query, channel: objective.channel })}`)
+        return { ...page, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => linksObjective(message, objective)) }
+      },
+      refs: (task: MessageView) => goalRefs(task.labels.goal),
+    },
     tasks: {
       /**
        * Tasks, oldest first, each as its thread's summary: open ones (`waiting`, `ready`, `claimed`,

@@ -460,6 +460,10 @@ export async function saveAttachment(attachment: Attachment) {
   }
 }
 
+export const objectivePage = (channel: string, after?: string) => team.objectives.list(channel, { limit: 100, ...(after ? { after } : {}) })
+export const objectiveTasks = (objective: MessageView, after?: string) => team.objectives.tasks(objective, { state: 'all', limit: 100, ...(after ? { after } : {}) })
+export const objectiveRefs = (task: MessageView) => team.objectives.refs(task)
+
 // --- tasks: threads with a state ---------------------------------------------------
 
 // #region guide inspector/tasks.ts
