@@ -530,7 +530,7 @@ export function createBoardClient(options: ClientOptions) {
       const page = await call<ThreadView>('GET', `/messages/${path(rootId)}${queryString({ after: previous, limit: 1 })}`)
       const current = page.message
       const note = page.replies[0]
-      if (!validRoot(current) || current.revision !== root.revision || current.labels.scope_index !== root.labels.scope_index || !note || note.id !== noteId || String(note.revision) !== revision || note.re !== root.id || note.channel !== channel || note.deleted || note.author?.verified !== true || note.nativeText !== true || note.by.principal !== root.by.principal || note.labels.kind !== 'note' || note.labels.scope !== key || note.labels.scope_front !== root.id) return null
+      if (!validRoot(current) || current.revision !== root.revision || current.labels.scope_index !== root.labels.scope_index || !note || note.id !== noteId || String(note.revision) !== revision || note.re !== root.id || note.channel !== channel || note.deleted || note.author?.verified !== true || note.nativeText !== true || note.by.principal !== root.by.principal || note.labels.kind !== 'note' || note.labels.scope !== prefix || note.labels.scope_front !== root.id) return null
       return { root, note, key }
     } catch (error) {
       if (error instanceof BoardError && (error.status === 403 || error.status === 404 || (readingPrevious && error.status === 400 && (error.code === 'invalid_request' || error.code === 'invalid_after')))) return null
@@ -540,14 +540,6 @@ export function createBoardClient(options: ClientOptions) {
 
   return {
     url: base,
-    objectives: {
-      index: objectiveIndex,
-      async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> & { label?: Record<string, string> | string[]; latest?: boolean } = {}): Promise<TasksPage | null> {
-        if (!await objectiveIndex(channel, rootId, key)) return null
-        const page = await call<TasksPage>('GET', `/tasks${queryString({ ...query, channel })}`)
-        return { ...page, tasks: page.tasks.filter(({ message }) => message.channel === channel && (message.labels.goal ?? '').split(',').map((token) => token.trim()).includes(key) && (message.labels.scope_root === rootId || (message.id === rootId && !!message.labels.scope_index))) }
-      },
-    },
     /**
      * The board's HTTP API with this client's credentials, and the response as
      * the board sent it, errors included: for proxies like `vb inspect`.
@@ -748,12 +740,21 @@ export function createBoardClient(options: ClientOptions) {
      */
     /** Cursors belong to unfiltered native pages. A full page must be followed even if no rows match. */
     objectives: {
+      index: objectiveIndex,
+      async indexTasks(channel: string, rootId: string, key: string, query: Omit<TasksQueryInput, 'channel' | 'label' | 'latest'> = {}) {
+        if (!await objectiveIndex(channel, rootId, key)) return null
+        const { after, limit, state, owner, for: assignee, needs, by, to } = query
+        const page = await call<TasksPage>('GET', `/tasks${queryString({ after, limit, state, owner, for: assignee, needs, by, to, channel })}`)
+        const more = page.tasks.length === (limit ?? 50)
+        if (more && (!page.cursor || page.cursor === (after ?? '0'))) throw new Error('task cursor did not advance')
+        return { ...page, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => !!message.task && !message.deleted && message.channel === channel && goalRefs(message.labels.goal).includes(key) && (message.labels.scope_root === rootId || (message.id === rootId && !!message.labels.scope_index))) }
+      },
       list: async (channel: string, query: Omit<ChannelMessagesQueryInput, 'channel'> = {}) => {
         const after = query.after ?? '0'
         const page = await call<MessagesPage>('GET', `/messages${queryString({ channel, ...query, after })}`)
         const more = page.messages.length === (query.limit ?? 50)
         if (more && (!page.cursor || page.cursor === after)) throw new Error('message cursor did not advance')
-        return { ...page, more, objectives: page.messages.filter(isObjective) }
+        return { ...page, more, objectives: page.messages.filter((message) => isObjective(message) || (!message.deleted && message.re === null && !!message.labels.scope_index)) }
       },
       /** Resolve the exact message, not the root returned by a normal thread read. */
       get: async (channel: string, id: string) => {
