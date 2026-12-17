@@ -713,13 +713,37 @@ export function createBoardClient(options: ClientOptions) {
      * root's, and its root's `task` says its state, whose it is, what it waits for, and who holds
      * it. A board that keeps no tasks fails each of these with 501 `no_tasks`.
      */
-    /** Bounded native objective reads. Cursors and limits belong to the underlying reads;
-     * a filtered page can be empty even when later pages contain matches. Legacy scope
-     * indexes are not resolved by these methods. */
+    /** Cursors belong to unfiltered native pages. A full page must be followed even if no rows match. */
     objectives: {
       list: async (channel: string, query: Omit<ChannelMessagesQueryInput, 'channel'> = {}) => {
-        const page = await call<MessagesPage>('GET', `/messages${queryString({ channel, ...query })}`)
-        return { ...page, objectives: page.messages.filter(isObjective) }
+        const after = query.after ?? '0'
+        const page = await call<MessagesPage>('GET', `/messages${queryString({ channel, ...query, after })}`)
+        const more = page.messages.length === (query.limit ?? 50)
+        if (more && (!page.cursor || page.cursor === after)) throw new Error('message cursor did not advance')
+        return { ...page, more, objectives: page.messages.filter(isObjective) }
+      },
+      /** Resolve the exact message, not the root returned by a normal thread read. */
+      get: async (channel: string, id: string) => {
+        const compact = (await call<CompactThreadView>('GET', `/messages/${path(id)}?view=compact`)).message
+        if (compact.id !== id || compact.channel !== channel || compact.deleted) throw new Error('note unavailable')
+        const root = compact.re ?? compact.id
+        let after = root
+        for (let n = 0; n < 100; n++) {
+          const page = await call<ThreadView>('GET', `/messages/${path(root)}${queryString({ after, limit: 100 })}`)
+          const note = page.message.id === id ? page.message : page.replies.find((reply) => reply.id === id)
+          if (note) {
+            if (note.channel !== channel || note.revision !== compact.revision || !isObjective(note)) throw new Error('note changed or is not a scope note')
+            const again = (await call<CompactThreadView>('GET', `/messages/${path(id)}?view=compact`)).message
+            if (again.id !== id || again.channel !== channel || again.deleted || again.revision !== note.revision || again.labels.kind !== 'note' || again.labels.intake !== 'scope') throw new Error('note changed or is unavailable')
+            return note
+          }
+          if (page.replies.length < 100) break
+          // A thread's cursor is the log position, not a reply ID accepted by `after`.
+          const next = page.replies.at(-1)!.id
+          if (next === after) throw new Error('thread cursor did not advance')
+          after = next
+        }
+        throw new Error('exact note unresolved within read limit')
       },
       tasks: async (objective: MessageView, query: Omit<TasksQueryInput, 'channel' | 'label'> = {}) => {
         if (!isObjective(objective)) throw new Error('objective is not a live scope note')
@@ -727,7 +751,9 @@ export function createBoardClient(options: ClientOptions) {
         const note = current.message
         if (note.id !== objective.id || note.channel !== objective.channel || note.revision !== objective.revision || note.deleted || note.labels.kind !== 'note' || note.labels.intake !== 'scope') throw new Error('objective is stale or unavailable')
         const page = await call<TasksPage>('GET', `/tasks${queryString({ ...query, channel: objective.channel })}`)
-        return { ...page, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => linksObjective(message, objective)) }
+        const more = page.tasks.length === (query.limit ?? 50)
+        if (more && (!page.cursor || page.cursor === query.after)) throw new Error('task cursor did not advance')
+        return { ...page, more, scanned: page.tasks.length, tasks: page.tasks.filter(({ message }) => linksObjective(message, objective)) }
       },
       refs: (task: MessageView) => goalRefs(task.labels.goal),
     },
