@@ -1,5 +1,6 @@
 // The board's views as plain folds and the types they keep, on no engine: `reducers.ts` hands
 // them to A2, and anything else (a store's tables, a handle) folds with them directly.
+import { createHash } from 'node:crypto'
 import { canonicalEmoji } from './emoji.ts'
 import { own, setOwn } from './own.ts'
 import { actorKind, TASK_LABEL, type ActorKind, type Attachment, type Author, type Labels, type TaskState } from './schemas.ts'
@@ -18,6 +19,8 @@ import type { Via } from './profiles.ts'
  */
 export type Task = {
   state: TaskState
+  /** Internal evidence from the event that last made this recipient ready; absent on older projections. */
+  readyEvidence?: { index: number; stamp: string }
   /** The principal that made the thread a task. */
   owner: string
   /** The actor it did that as: itself, or one of its profiles, which is held to the tasks it made. */
@@ -209,6 +212,7 @@ function foldMessage(state: MessagesState, event: BoardEvent): Message | undefin
       if (!message || message.deleted || message.re !== null || message.task) return undefined
       const { needs, by } = event.payload
       message.task = { state: needs.length > 0 ? 'waiting' : 'ready', owner: by.principal, by: by.actor, for: event.payload.for, needs: [...needs], epoch: 0, claim: null, blocked: null, result: null, reason: null }
+      if (message.task.state === 'ready' && message.task.for !== null) message.task.readyEvidence = readyEvidenceOf(event)
       return labeled(message)
     }
     case 'task.assigned':
@@ -225,7 +229,12 @@ function foldMessage(state: MessagesState, event: BoardEvent): Message | undefin
     case 'task.canceled':
     case 'task.reopened': {
       const message = state.byId[event.payload.id]
-      if (!message?.task || !foldTask(message.task, event)) return undefined
+      if (!message?.task) return undefined
+      const previousState = message.task.state
+      const previousFor = message.task.for
+      if (!foldTask(message.task, event)) return undefined
+      if (message.task.state !== 'ready' || message.task.for === null) delete message.task.readyEvidence
+      else if (previousState !== 'ready' || previousFor !== message.task.for) message.task.readyEvidence = readyEvidenceOf(event)
       return labeled(message)
     }
     default:
@@ -240,6 +249,12 @@ function labeled(message: Message): Message {
 }
 
 type TaskEvent = Extract<BoardEvent, { type: `task.${string}` }>
+
+/** Persist a fingerprint, never a raw log ID that an older reader could disclose. */
+function readyEvidenceOf(event: TaskEvent): NonNullable<Task['readyEvidence']> {
+  const stamp = createHash('sha256').update(JSON.stringify(['board.ready-transition.v1', event.index, event.id, event.createdAt.getTime()])).digest('hex')
+  return { index: event.index, stamp }
+}
 
 /** Whether a claim's write is by the claim that holds the task: the same epoch, while it's claimed. */
 const holds = (task: Task, epoch: number) => task.state === 'claimed' && task.epoch === epoch

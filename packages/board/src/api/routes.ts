@@ -956,7 +956,9 @@ export type SchemaView = {
  * owner's actors made it one (`by`, who changes it as its owner), what it waits for, and who holds
  * it until when. A claim's token shows nowhere but in the answer that made it.
  */
-export type TaskView = Omit<Task, 'needs' | 'claim'> & {
+export type TaskView = Omit<Task, 'needs' | 'claim' | 'readyEvidence'> & {
+  /** Evidence of the current persisted ready opportunity, when the backend can establish it. */
+  readyTransition?: { cursor: string; stamp: string } | null
   /** The tasks it waits for, by their IDs. */
   needs: string[]
   /** Who holds it. One whose `until` has passed is over: the task is claimable, and `ready` once the board says so. */

@@ -117,9 +117,13 @@ export const indexOf = (value: string): number | null => (/^(0|[1-9]\d{0,15})$/.
 
 /** A task as every reader sees it: the tasks it waits for as refs, and its claim without the token, hashed or not. */
 export function taskView(task: Task): TaskView {
-  const { needs, claim, ...shown } = task
+  const { needs, claim, readyEvidence, ...shown } = task
+  const readyTransition = task.state === 'ready' && task.for !== null && readyEvidence
+    ? { cursor: ref(readyEvidence.index), stamp: readyEvidence.stamp }
+    : null
   return {
     ...shown,
+    readyTransition,
     needs: needs.map(ref),
     claim: claim && { actor: claim.actor, until: claim.until },
     blocked: task.blocked && { ...task.blocked },
