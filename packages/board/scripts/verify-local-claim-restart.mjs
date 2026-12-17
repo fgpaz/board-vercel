@@ -76,7 +76,7 @@ async function init(root) {
     const late = await create(after, 'first reopen after deadline')
     await delay(5000)
     const extended = await api(before, `/tasks/${renewed.id}/renew`, { epoch: renewed.claim.epoch, token: renewed.claim.token, lease: 30 }, 'alpha')
-    await api(before, `/tasks/${blocked.id}/block`, { reason: 'synthetic hold' })
+    await api(before, `/tasks/${blocked.id}/block`, { reason: 'synthetic hold', epoch: blocked.claim.epoch, token: blocked.claim.token }, 'alpha')
     await api(before, `/tasks/${canceled.id}/cancel`, { reason: 'synthetic cancel' })
     await api(before, `/tasks/${released.id}/release`, { epoch: released.claim.epoch, token: released.claim.token }, 'alpha')
     assert(Date.parse(extended.until) - Date.parse(renewed.claim.until) > 3500)
