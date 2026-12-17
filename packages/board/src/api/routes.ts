@@ -995,6 +995,8 @@ export type MessageView = Omit<Message, 'id' | 're' | 'replyTo' | 'links' | 'sch
   /** Set on a root that's a task. */
   task?: TaskView
   author: ActorView | null
+  /** Current text was written on the board, not supplied by a platform. Does not identify its editor or grant authority. */
+  nativeText?: true
   /**
    * The data its text carries, in order: each fence that names a schema (```json#sandbox@1), which
    * the board checked against that schema when the message was written. A message a sync brought
