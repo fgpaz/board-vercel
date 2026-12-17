@@ -54,6 +54,51 @@ function recipientNames(labels) {
   return String(labels?.to ?? '').split(/[\s,]+/).map((name) => name.replace(/^@/, '').toLowerCase()).filter(Boolean)
 }
 
+/** A percent-encoded Access user ID as its decoded self, or as written when it isn't one. */
+const decoded = (value) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/**
+ * The configured person a mention names: the short name itself (`@jaz`), the person of an Access
+ * actor id (`@[oidc:<team>:installation:jaz:<machine>]`, `@[oidc:<team>:jaz]`), a configured email
+ * (`@[ada@example.com]`), or the part before `@`/`/` of a principal's handle
+ * (`@[jaz@macbook-neo-de-karen]`, `@[jaz@tesla/t3-8f2]`). Board stores a settled mention as
+ * `@[actor id]`, so the short form is what reaches the inbox as text.
+ *
+ * The short name is the one before `@`, as the goal asks, and only a configured person is ever the
+ * answer: delivery needs their `bots/<person>/` channel. Several people is `ambiguous` and none is
+ * `unknown`; the caller creates no entry for either and says why, never a guess.
+ */
+export function resolveMention(token, people) {
+  const name = String(token ?? '').trim().toLowerCase()
+  if (!name) return { person: null, reason: 'unknown', candidates: [] }
+  const candidates = new Set()
+  if (people.has(name)) candidates.add(name)
+  // The person a verified Access identity carries: `installation:<person>:<machine>`, or the user ID.
+  const access = /^oidc:[^:]+:(.+)$/.exec(name)
+  if (access) {
+    const sub = access[1]
+    const person = sub.startsWith('installation:') ? sub.slice('installation:'.length).split(':')[0] : decoded(sub)
+    if (person && people.has(person)) candidates.add(person)
+  }
+  // An email the board looks up on its own, as `@[ada@example.com]` is written.
+  if (name.includes('@')) {
+    const owner = [...people.values()].find((one) => String(one.email ?? '').toLowerCase() === name)
+    if (owner) candidates.add(owner.name)
+  }
+  // A principal's handle: `person@machine`, `person@machine/session`, `person/profile`.
+  const principal = name.split(/[@/]/)[0]
+  if (principal && people.has(principal)) candidates.add(principal)
+  const found = [...candidates].sort()
+  if (found.length === 1) return { person: found[0], reason: null, candidates: found }
+  return { person: null, reason: found.length > 1 ? 'ambiguous' : 'unknown', candidates: found }
+}
+
 /** The first fenced `json` block's value, else the whole text when it is JSON. */
 export function valueOf(text) {
   const printed = String(text ?? '')
@@ -254,19 +299,39 @@ export function boardInbox({ people, boardUrl }) {
   // Source IDs each person already got immediately, so a digest doesn't list them again.
   const delivered = new Map(configured.map((person) => [person, new Set()]))
 
+  /**
+   * Who a message names, each once and with why, and the mentions that name nobody: an ambiguous
+   * one, or an id or handle prose can't read, so the inbox says the reason instead of an entry.
+   */
+  function namesOf(message) {
+    const named = new Map()
+    const refused = []
+    const take = (token, via) => {
+      const { person, reason, candidates } = resolveMention(token, people)
+      if (person) {
+        if (!named.has(person)) named.set(person, via)
+        return
+      }
+      if (reason === 'ambiguous' || via === 'to' || /[@:/]/.test(token)) {
+        refused.push(`${via === 'to' ? 'to' : '@'}${token}: ${reason}${candidates.length ? ` (${candidates.join(', ')})` : ''}`)
+      }
+    }
+    for (const token of mentionsOf(message.text)) take(token, 'mention')
+    for (const token of recipientNames(message.labels)) take(token, 'to')
+    return { named, refused }
+  }
+
   async function immediate(app, message) {
     if (!message || message.deleted) return
     // Never the inbox threads themselves.
     if (await inInboxThread(app, message)) return
     // Who sent it, when the sender is a person this board knows: their message suggests, never decides.
     const sender = personOf(message.author, configured)
-    // Never the person's own human messages.
-    for (const person of configured) {
+    const { named, refused } = namesOf(message)
+    if (refused.length > 0) log(`${message.id}: no entry for ${refused.join('; ')}`)
+    for (const [person, via] of named) {
+      // Never the person's own human messages.
       if (writtenByHuman(message, person)) continue
-      let via = null
-      if (mentionsOf(message.text).includes(person)) via = 'mention'
-      else if (recipientNames(message.labels).includes(person)) via = 'to'
-      if (!via) continue
       const root = message.re ? (await app.thread(String(message.re)).catch(() => null))?.message : message
       const text = `${mention(person)} ${contextOf(message, root, message.channel)}\n\n${linkOf(message, boardUrl)}`
       await deliverEntry(app, person, { ...entryLabels({ message, sender, via }), source: message.id, channel: message.channel, text })
@@ -288,7 +353,7 @@ export function boardInbox({ people, boardUrl }) {
 }
 
 /** One digest window for one person: the threads with new relevant messages since `since`. */
-async function digestFor(app, person, { since, config, boardUrl, seen }) {
+async function digestFor(app, person, { since, config, boardUrl, seen, people }) {
   const classes = Array.isArray(config.digest_channels) ? config.digest_channels : DEFAULT_INBOX.digest_channels
   const prefixes = [...new Set(classes.flatMap((name) => CHANNEL_CLASSES[name] ?? []))]
   if (prefixes.length === 0) return null
@@ -303,7 +368,7 @@ async function digestFor(app, person, { since, config, boardUrl, seen }) {
     for (const message of page?.messages ?? []) {
       if (message.deleted || new Date(message.createdAt).getTime() <= since) continue
       if (seen?.has(String(message.id))) continue
-      if (!authoredBy(message, person) && !mentionsOf(message.text).includes(person)) continue
+      if (!authoredBy(message, person) && !mentionsOf(message.text).some((token) => resolveMention(token, people).person === person)) continue
       const root = String(message.re ?? message.id)
       const found = threads.get(root) ?? { root, channel, messages: [], authors: new Set() }
       found.messages.push(message)
@@ -348,7 +413,7 @@ export function startDigest(app, { people, boardUrl, delivered = new Map(), tick
         if (window === null) continue
         const since = lastAt.get(person) ?? now()
         if (now() - since < (window ?? DEFAULT_DIGEST_MS)) continue
-        const digest = await digestFor(app, person, { since, config: value, boardUrl, seen: delivered.get(person) })
+        const digest = await digestFor(app, person, { since, config: value, boardUrl, seen: delivered.get(person), people })
         lastAt.set(person, now())
         if (!digest) continue
         await deliverEntry(app, person, {
