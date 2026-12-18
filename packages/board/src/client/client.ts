@@ -730,6 +730,8 @@ export function createBoardClient(options: ClientOptions) {
      */
     thread: (id: string, range: Omit<ThreadQueryInput, 'view'> & { view?: never } = {}) =>
       call<ThreadView>('GET', `/messages/${path(id)}${queryString(range)}`),
+    /** Exactly this readable message, without thread bodies or replies. */
+    compactMessage: (id: string) => call<CompactThreadView>('GET', `/messages/${path(id)}?view=compact`),
     /** Your own post with the client ID you gave it, as posting it answered: 404 `post_not_found` when there's none. */
     posted: async (id: string) => (await call<{ message: MessageView }>('GET', `/posts/${path(id)}`)).message,
     /** Threads with a matching message. `limit` counts threads; `before` takes a page's `older`. */
