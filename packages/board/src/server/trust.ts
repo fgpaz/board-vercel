@@ -25,7 +25,7 @@ import { whileHeadMoves } from './writes.ts'
 import { badRequest, forbidden, HttpError, notFound } from './errors.ts'
 
 /** A grant as the fold keeps it: `event` is the index of the event that made it, null for the one the board starts with. */
-type GrantRow = { id: number; event: number | null; principals: GrantPrincipal[]; can: WrittenCan; by: string | null; at: number | null }
+type GrantRow = { id: number; event: number | null; lastMutation: number | null; principals: GrantPrincipal[]; can: WrittenCan; by: string | null; at: number | null }
 /** Grants by ID, and the next ID. The log keeps every event. */
 export type AccessState = {
   grants: Record<string, GrantRow>
@@ -40,16 +40,17 @@ export type AccessState = {
  * defaults are the same everywhere. Revoke or change them like any other.
  */
 const STARTING_GRANTS: Record<string, GrantRow> = {
-  1: { id: 1, event: null, principals: [{ kind: 'all-users' }], can: { '*': 'all' }, by: null, at: null },
+  1: { id: 1, event: null, lastMutation: null, principals: [{ kind: 'all-users' }], can: { '*': 'all' }, by: null, at: null },
   2: {
     id: 2,
     event: null,
+    lastMutation: null,
     principals: [{ kind: 'all-projects', environments: ['production', 'preview', 'development'] }],
     can: { '*': ['read', 'post', 'react', 'label', 'sync'] },
     by: null,
     at: null,
   },
-  3: { id: 3, event: null, principals: [{ kind: 'all-apps' }], can: { '*': ['read', 'post', 'react', 'label'] }, by: null, at: null },
+  3: { id: 3, event: null, lastMutation: null, principals: [{ kind: 'all-apps' }], can: { '*': ['read', 'post', 'react', 'label'] }, by: null, at: null },
 }
 
 /** The access session before its first event: the grants every board starts with. */
@@ -68,13 +69,13 @@ export function foldAccess(state: AccessState, event: AccessEvent): AccessState 
     case 'grant.created': {
       const { principals, can, by } = event.payload
       const id = state.nextGrant++
-      state.grants[id] = { id, event: event.index, principals: principals as GrantPrincipal[], can: can as WrittenCan, by, at }
+      state.grants[id] = { id, event: event.index, lastMutation: event.index, principals: principals as GrantPrincipal[], can: can as WrittenCan, by, at }
       break
     }
     case 'grant.updated': {
       const { id, principals, can, by } = event.payload
       const row = state.grants[id]
-      if (row) Object.assign(row, { principals: principals as GrantPrincipal[], can: can as WrittenCan, by, at })
+      if (row) Object.assign(row, { lastMutation: event.index, principals: principals as GrantPrincipal[], can: can as WrittenCan, by, at })
       break
     }
     case 'grant.deleted':
@@ -87,7 +88,7 @@ export function foldAccess(state: AccessState, event: AccessEvent): AccessState 
 export const accessReducer = reducer({
   contract: accessContract,
   // v4 since it keeps no tokens: the grants are folded again from the log, without them.
-  name: 'board.access.v4',
+  name: 'board.access.v5',
   initialState: startingAccess(),
 }).fold(foldAccess)
 
@@ -379,6 +380,11 @@ export function createTrust(options: {
   const trust: Trust = {
     async grants(): Promise<StoredGrant[]> {
       return Object.values((await read()).grants).map(storedGrant)
+    },
+    async grantGeneration(id) {
+      const number = indexOf(id)
+      const row = number === null ? undefined : (await latest()).state.grants[number]
+      return row && row.lastMutation !== null ? { grant: storedGrant(row), generation: `${grantId(row.id)}.r${row.lastMutation}` } : null
     },
   }
 

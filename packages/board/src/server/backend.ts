@@ -169,6 +169,8 @@ export type BoardBinding = {
  */
 export type Trust = {
   grants(): Promise<readonly StoredGrant[]>
+  /** Internal, latest persisted grant and mutation generation; seeds have no generation. */
+  grantGeneration?(id: string): Promise<{ grant: StoredGrant; generation: string } | null>
 }
 
 /**

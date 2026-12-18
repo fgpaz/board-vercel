@@ -18,7 +18,9 @@ import type { Protocol } from '../api/protocol.ts'
 import { FULL_ACCESS, parseCan, type Access, type Permission } from './access.ts'
 import { authenticates, type Granted } from './auth.ts'
 import { viaOf } from './actors.ts'
-import { SYNC, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods, type SelfCaller, type Trust } from './backend.ts'
+import { SYNC, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods, type SelfCaller, type Trust, type VerifiedCaller } from './backend.ts'
+import { bindIsolatedReview } from './review-capability.ts'
+import { readReviewView } from './review-view.ts'
 import { BoardError } from '../client/client.ts'
 import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, receiveDirectUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
 import { badRequest, duplicateId, forbidden, HttpError, notFound, textTooLong, toErrorResponse } from './errors.ts'
@@ -70,7 +72,12 @@ export type A2Options = {
    * a channel, no route. Without it, the board composes no canary read.
    */
   canary?: CanarySelector
+  /** Fixture-only read binding, supplied by local() for an intentionally isolated replica. */
+  replicaReview?: ReplicaReviewSelector
 }
+
+/** Caller provider is trusted fixture composition, never a request or external identity source. */
+export type ReplicaReviewSelector = { isolated: true; log: string; origin: string; channel: string; front: number; ask: number; caller: () => Promise<VerifiedCaller | null> }
 
 const boardServer = (options: A2Options) =>
   createServer({
@@ -312,6 +319,28 @@ function build(options: A2Options, binding: BoardBinding) {
   // The canary's one read, when the board was composed with its selector: that message, or null.
   const canary: CanaryRead | undefined = options.canary === undefined ? undefined : canaryReader(reads, options.canary)
   const writes: WriteContext = { session, reads }
+  const replicaReview = options.replicaReview === undefined ? undefined : async (signal?: AbortSignal) => {
+    const selected = options.replicaReview!
+    const incomplete = { kind: 'readback_incomplete' as const }
+    try {
+      const caller = await selected.caller()
+      if (!caller || !caller.identity || signal?.aborted) return incomplete
+      const identity = caller.identity
+      const live = () => identity.principal.expiresAt === null || identity.principal.expiresAt.getTime() > Date.now()
+      if (!live()) return incomplete
+      const capability = bindIsolatedReview({ isolated: true, session, log: selected.log, origin: selected.origin,
+        authorize: async (candidate, channel, action) => {
+          if (action !== 'read' || candidate !== identity || channel !== selected.channel ||
+              identity.author.actor !== identity.actor.id || identity.author.principal !== identity.principal.id ||
+              !identity.principal.access.readable(channel) || !live()) return false
+          const current = await binding.accessNow(identity.principal)
+          return current !== null && current.readable(channel) && live()
+        } })
+      const { index: through } = await session.state(channelsReducer, { through: 'latest' })
+      return await readReviewView(writes, capability, identity, { log: selected.log, channel: selected.channel,
+        front: selected.front, ask: selected.ask, through, signal })
+    } catch { return incomplete }
+  }
 
   /** Sync's inbound: each platform event board()'s sync pushed here, one platform thread at a time. */
   const inbound = consumer({
@@ -1450,6 +1479,7 @@ function build(options: A2Options, binding: BoardBinding) {
     session,
     store,
     canary,
+    replicaReview,
   }
 }
 
@@ -1489,6 +1519,7 @@ export function a2(options: A2Options) {
     // Its grants, in its log: board() checks requests against them.
     trust: {
       grants: async () => (await ready()).trust.grants(),
+      grantGeneration: async (id: string) => (await ready()).trust.grantGeneration?.(id) ?? null,
     } satisfies Trust,
     bind(given: BoardBinding) {
       if (binding) throw new Error('this backend already serves a board: create one per board()')
@@ -1515,9 +1546,13 @@ export function a2(options: A2Options) {
     get canary() {
       return now().canary
     },
+    /** Only the exact isolated fixture read, when explicitly composed. */
+    get replicaReview() {
+      return now().replicaReview
+    },
   }
   // What tests and tools look at stays out of a spread, so `{ ...a2(), delete }` is a backend too.
-  for (const key of ['servers', 'session', 'store', 'canary', 'recoverLeases']) Object.defineProperty(backend, key, { enumerable: false })
+  for (const key of ['servers', 'session', 'store', 'canary', 'replicaReview', 'recoverLeases']) Object.defineProperty(backend, key, { enumerable: false })
   return backend satisfies Backend
 }
 

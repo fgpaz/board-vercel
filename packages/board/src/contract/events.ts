@@ -55,6 +55,13 @@ export const boardEvents = {
       noSync: z.boolean(),
       /** Versioned digest of a keyed post's normalized request; absent on older events. */
       requestFingerprint: z.string().regex(/^v1:[0-9a-f]{64}$/).optional(),
+      /** Internal opt-in review provenance, never supplied through the public post API. */
+      review: z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('open'), front: MessageId, owner: ActorId, requester: ActorId, producer: ActorId, assignment: MessageId }),
+        z.object({ kind: z.literal('reply'), front: MessageId, ask: MessageId, askRevision: MessageId, owner: ActorId, requester: ActorId, producer: ActorId, assignment: MessageId }),
+        z.object({ kind: z.literal('close'), front: MessageId, ask: MessageId, askRevision: MessageId, owner: ActorId, requester: ActorId, producer: ActorId, assignment: MessageId }),
+        z.object({ kind: z.literal('withdraw'), front: MessageId, ask: MessageId, askRevision: MessageId, owner: ActorId, requester: ActorId, producer: ActorId, assignment: MessageId }),
+      ]).optional(),
       by: Author,
       origin: Origin.nullable(),
       from: From,
@@ -155,7 +162,10 @@ export const boardEvents = {
      */
     'task.created': z.object({ ...Task, needs: z.array(MessageId).max(TASK_NEEDS_MAX), for: ActorId.nullable(), by: Author }),
     /** Only actor `for` claims it now, or with null, anyone who may. */
-    'task.assigned': z.object({ ...Task, for: ActorId.nullable(), by: Author }),
+    'task.assigned': z.object({ ...Task, for: ActorId.nullable(), by: Author,
+      reviewTransfer: z.object({ ask: MessageId, askRevision: MessageId, owner: ActorId, from: ActorId, to: ActorId, fromStamp: MessageId }).optional(),
+      reviewTransfers: z.array(z.object({ ask: MessageId, askRevision: MessageId, owner: ActorId, from: ActorId, to: ActorId, fromStamp: MessageId })).min(1).max(64).optional(),
+    }),
     /**
      * It waits for `needs` now, in place of what it waited for. As from `task.created`, it waits
      * while it has any, until `task.ready` says they've all completed, and with none it's ready. One
