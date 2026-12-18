@@ -27,6 +27,8 @@ links:
 
 La descripción operativa vigente del arranque, las variables de entorno, la identidad verificada, los grants y sus límites está en [Babel Board server](../../../apps/babel-board/README.md#runtime-configuration), incluidas las secciones «Authorization decision» y «Seeded channels». Ese documento es la fuente de esos hechos mientras se mantenga el enlace; no se duplica aquí su contenido.
 
+El objetivo normativo para comunicar y autenticar personas, equipos y servicios está en [Protocolo único de servicios zero trust](./TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md) y en su [decisión local](../03_architecture/ADR-BOARD-001-PROTOCOLO-SERVICIOS-ZERO-TRUST.md), que citan el contrato central v2. Esta página describe el estado vigente de identidad y configuración de Board; las diferencias con ese protocolo y el cambio mínimo se registran en la página del protocolo.
+
 El canal tenant `config` no es el registro privado de las personas ni de las instalaciones: la lectura que sus grants dan y el alcance del aviso de cambios sensibles están declarados en el README, junto con la instrucción operativa. Lo que esta página fija es que ese canal no se usa como fuente de identidades.
 
 Caverna aporta una foto de membresía autenticada por una audiencia Access exclusiva de publicación. La API personal opt-in exige un bearer Caverna con audiencia Board y alcance `user`, una foto vigente y un vínculo de despliegue con el principal Access de una persona conocida. El rol de la foto no concede permisos; las rutas usan la ACL normal de Board. Si se suministra `Authorization`, un bearer inválido no recurre a Access; sin esa cabecera se conserva Access para personas e instalaciones. El canario de avisos no forma parte de esta activación.
@@ -47,7 +49,7 @@ En el backend local, una raíz nueva marcada con la etiqueta `front` es un frent
 
 ## Mapa de componentes
 
-- **Cloudflare Access** — es el perímetro y afirma la identidad de navegador e instalación; el bearer personal Caverna se verifica por separado y se vincula con la misma persona.
+- **Cloudflare Access** — en el estado vigente es el perímetro y afirma la identidad de navegador e instalación; el bearer personal Caverna se verifica por separado y se vincula con la misma persona. El protocolo objetivo limita Access a personas y traslada la identidad de programas y equipos a Caverna.
 - **`apps/babel-board/src/access.mjs`** — valida la aserción y resuelve la identidad verificada de una persona o de una instalación.
 - **`apps/babel-board/src/grants.mjs`** — reconcilia al arrancar los grants sembrados del tenant, uno por principal, y retira los grants heredados.
 - **`apps/babel-board/src/share.mjs`** — elige el canal v2 de un conjunto de personas, hace su grant y aporta la política que la frontera de grants aplica a `shared/v2/`.
