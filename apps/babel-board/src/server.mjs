@@ -17,6 +17,7 @@ import { boardInbox, personOf, readConfig, startDigest } from './inbox.mjs'
 import { labelPolicy } from './label-policy.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
+import { protectedResource } from './protected-resource.mjs'
 import { MEMBERSHIP_PATH, membershipRoute } from './board-membership-route.mjs'
 import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
@@ -52,6 +53,18 @@ const membership = membershipMode === 'on' ? membershipRoute({
   humanAudience: audience, clientId: process.env.BOARD_MEMBERSHIP_ACCESS_CLIENT_ID,
 }) : null
 const authenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people })
+const protectedBoard = (process.env.BOARD_CAVERNA_API ?? 'off') === 'on'
+  ? protectedResource({
+    origin: boardUrl.origin,
+    issuer: process.env.BOARD_CAVERNA_API_ISSUER,
+    scopes: ['user'],
+  })
+  : null
+const unauthorizedHeaders = () => ({
+  'content-type': 'application/json; charset=utf-8',
+  'cache-control': 'no-store',
+  ...(protectedBoard ? { 'www-authenticate': protectedBoard.challenge } : {}),
+})
 // The canary shares the membership photo's read face, never its write; without a current photo to
 // authenticate against, it refuses to be composed at all (complete configuration or fail closed).
 const noticesV1 = noticesCanary === null ? null : createCanaryNoticesV1({
@@ -261,6 +274,13 @@ async function dispatch(incoming, outgoing, origin) {
     outgoing.end('ok\n')
     return
   }
+  const wellKnown = (incoming.url ?? '').split('?')[0]
+  if (protectedBoard && incoming.method === 'GET'
+    && (wellKnown === '/.well-known/oauth-protected-resource' || wellKnown === protectedBoard.metadataPath)) {
+    outgoing.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    outgoing.end(`${JSON.stringify(protectedBoard.metadata)}\n`)
+    return
+  }
   // Why Access does or doesn't make this request someone: names and checks only, no values.
   if (incoming.method === 'GET' && incoming.url === '/people') {
     const headers = new Headers()
@@ -268,7 +288,7 @@ async function dispatch(incoming, outgoing, origin) {
     try {
       const identity = await access({ headers })
       if (!identity) {
-        outgoing.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        outgoing.writeHead(401, unauthorizedHeaders())
         outgoing.end('{"error":"unauthorized"}\n')
         return
       }
@@ -336,7 +356,9 @@ async function dispatch(incoming, outgoing, origin) {
   // its own authority, since the design closes shared/ even to administrators.
   if (incoming.method === 'POST' && path === '/babel/share') {
     const reply = (status, body) => {
-      outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.writeHead(status, status === 401
+        ? unauthorizedHeaders()
+        : { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(body)}\n`)
     }
     try {
@@ -365,7 +387,9 @@ async function dispatch(incoming, outgoing, origin) {
   const deliveryId = DELIVERY_ROUTE.exec(path.split('?')[0])
   if (incoming.method === 'GET' && deliveryId) {
     const reply = (status, body) => {
-      outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      outgoing.writeHead(status, status === 401
+        ? unauthorizedHeaders()
+        : { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(body)}\n`)
     }
     try {
@@ -423,7 +447,10 @@ async function dispatch(incoming, outgoing, origin) {
         const checked = await editBodyGuard(request)
         return checked instanceof Response ? checked : receipts.gone(checked, await app.fetch(checked), app)
       })()
-    outgoing.writeHead(response.status, Object.fromEntries(response.headers))
+    const responseHeaders = Object.fromEntries(response.headers)
+    if (response.status === 401 && protectedBoard && !responseHeaders['www-authenticate'])
+      responseHeaders['www-authenticate'] = protectedBoard.challenge
+    outgoing.writeHead(response.status, responseHeaders)
     if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
     else outgoing.end()
     void receipts.served(request, response.status, app).catch(() => process.stderr.write('[board] attachment receipt failed\n'))
