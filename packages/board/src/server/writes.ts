@@ -13,6 +13,8 @@ import { actorSeen, ownedActor } from './actors.ts'
 import { replaceMentions } from '../contract/mentions.ts'
 import { syncTarget, type SyncTarget } from './targets.ts'
 import type { BoardSession } from './a2.ts'
+import { foldReviewAssignment, foldReviewChain, readReviewHistoryPaged } from './review-history.ts'
+import { permitsReview, type ReviewCapability } from './review-capability.ts'
 import type { BoardReads } from './reads.ts'
 import { badRequest, duplicateId, forbidden, HttpError, idempotencyKeyReused, notFound } from './errors.ts'
 import { view, type Reader } from './feed.ts'
@@ -198,6 +200,8 @@ export const trusted = {
 
 export type PostInput = WriteOrigin & {
   identity: Identity
+  /** Internal-only opt-in; callers must pass an identity verified by board(). */
+  review?: ({ kind: 'open'; front: number; producer: string } | { kind: 'reply' | 'close' | 'withdraw'; front: number; ask: number; askRevision: number }) & { binding: ReviewCapability; signal?: AbortSignal }
   /** From `authorizePost`. */
   proofs: PostProofs
   channel?: string | undefined
@@ -243,6 +247,10 @@ export type Along = () => Promise<{ position: number; events: (root: { id: numbe
 
 export async function writePost(ctx: WriteContext, input: PostInput): Promise<MessageView> {
   const { identity } = input
+  if (input.review && (input.id !== undefined || input.idempotencyKey !== undefined || input.with || input.after !== undefined ||
+      input.origin != null || input.from != null || input.importedBy !== undefined || input.schedule || input.sync?.length ||
+      input.attachments?.length || input.links?.length || input.introduces?.length || input.noSync || Object.keys(input.labels ?? {}).length))
+    throw badRequest('review posts require a plain native post', 'invalid_review')
   const sent = input.text
   let channel = input.channel
   let re: number | null = null
@@ -378,6 +386,63 @@ export const blindText = (text: string, own: string) => replaceMentions(text, (t
 const sameAuthor = (a: Author, b: Author) =>
   a.actor === b.actor && a.principal === b.principal && a.profile === b.profile
 
+/** Builds provenance only from one bounded log interval and message versions at its head. */
+async function reviewWitness(
+  ctx: WriteContext,
+  input: PostInput,
+  review: NonNullable<PostInput['review']>,
+  placed: { channel: string; re: number | null; replyTo: number | null; thread: string },
+  position: number,
+): Promise<NonNullable<Extract<BoardEvent, { type: 'message.posted' }>['payload']['review']>> {
+  const reject = (): never => { throw badRequest('review authority or history could not be verified', 'invalid_review') }
+  const { identity } = input
+  if (!Number.isSafeInteger(review.front) || review.front < 1 || review.front > position ||
+      identity.principal.kind === 'deployment' || identity.author.actor !== identity.actor.id ||
+      identity.author.principal !== identity.principal.id || !verifiedAs(identity) ||
+      !identity.principal.access.readable(placed.channel) ||
+      !await permitsReview(review.binding, ctx.session, identity, placed.channel, 'write')) return reject()
+  const history = await readReviewHistoryPaged(ctx.session, review.front, position, { pageSize: 256, maxRelevant: 10_000, signal: review.signal })
+  if (history.kind !== 'complete') return reject()
+  const ids = review.kind === 'open' ? [review.front] : [review.front, review.ask]
+  const messages = await ctx.reads.tables.messagesAt(ids, position)
+  const root = messages.get(review.front)
+  if (!root || root.deleted || root.re !== null || root.channel !== placed.channel ||
+      root.thread !== placed.thread || placed.re !== root.id || !root.task ||
+      !root.task.for || ['completed', 'failed', 'canceled'].includes(root.task.state)) return reject()
+  const folded = foldReviewAssignment(history.events, root.id)
+  if (!folded || !folded.actor || folded.actor !== root.task.for) return reject()
+  const assigned = folded.actor
+  const assignment = folded.stamp
+  if (review.kind === 'open') {
+    if (placed.replyTo !== null || identity.principal.id !== root.task.owner ||
+        identity.actor.id !== assigned || !review.producer || review.producer.trim() !== review.producer ||
+        review.producer === assigned) return reject()
+    return { kind: 'open', front: root.id, owner: root.task.owner, requester: assigned, producer: review.producer, assignment }
+  }
+  if (!Number.isSafeInteger(review.ask) || !Number.isSafeInteger(review.askRevision) ||
+      placed.replyTo !== review.ask || review.askRevision !== review.ask) return reject()
+  const ask = messages.get(review.ask)
+  const opened = history.events.find((event) => event.index === review.ask)
+  if (!ask || ask.deleted || ask.revision !== review.askRevision || ask.version !== review.askRevision || ask.re !== root.id || ask.channel !== root.channel ||
+      ask.thread !== root.thread || !opened || opened.type !== 'message.posted' || opened.payload.review?.kind !== 'open') return reject()
+  const witness = opened.payload.review
+  const chain = foldReviewChain(history.events, root.id, review.ask)
+  if (!chain || chain.actor !== assigned || chain.stamp !== assignment || (review.kind === 'reply' && chain.replyStamp !== null)) return reject()
+  if (witness.front !== root.id || witness.owner !== root.task.owner || witness.producer === assigned ||
+      (review.kind === 'reply' ? witness.producer !== identity.actor.id : identity.actor.id !== assigned || identity.principal.id !== witness.owner) ||
+      opened.payload.by.actor !== witness.requester || opened.payload.by.principal !== witness.owner ||
+      opened.payload.re !== root.id || opened.payload.replyTo !== null || opened.payload.channel !== root.channel ||
+      opened.payload.thread !== root.thread || opened.payload.origin !== null || opened.payload.from !== null ||
+      opened.payload.importedBy !== undefined || opened.payload.schedule !== undefined || opened.payload.blind ||
+      opened.payload.attachments?.length || opened.payload.links?.length || Object.keys(opened.payload.labels).length ||
+      ask.by.actor !== witness.requester || ask.by.principal !== witness.owner) return reject()
+  const fields = { front: root.id, ask: review.ask, askRevision: review.askRevision,
+    owner: witness.owner, requester: witness.requester, producer: witness.producer, assignment }
+  if (review.kind === 'reply') return { kind: 'reply', ...fields }
+  if (review.kind === 'close') return { kind: 'close', ...fields }
+  return { kind: 'withdraw', ...fields }
+}
+
 async function commitPost(
   ctx: WriteContext,
   input: PostInput,
@@ -427,7 +492,18 @@ async function commitPost(
   ]
   let rows: Awaited<ReturnType<BoardSession['append']>>
   try {
-    if (input.with) {
+    if (input.review) {
+      const review = input.review
+      rows = await appendFrom(ctx, async () => {
+        const position = await ctx.reads.tables.position()
+        const witness = await reviewWitness(ctx, input, review, { channel, re, replyTo, thread }, position)
+        if (review.signal?.aborted || !await permitsReview(review.binding, ctx.session, identity, channel, 'write'))
+          throw badRequest('review authority expired', 'invalid_review')
+        if (await ctx.reads.tables.position() !== position) throw movedOn()
+        return { position, events: events.map((event) => event.type === 'message.posted'
+          ? { ...event, payload: { ...event.payload, review: witness } } : event) as Events }
+      })
+    } else if (input.with) {
       const along = input.with
       // The batch lands right after the index it read at, so the root's ID is known before it's written.
       const before = events.findIndex((event) => event.type === 'message.posted')

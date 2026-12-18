@@ -13,6 +13,8 @@ import { badRequest, batchTooLarge, forbidden, HttpError, notFound } from './err
 import { indexOf, ref, toMessageFilter, view, whoIs } from './feed.ts'
 import type { MessageFilter, ThreadSummary } from '../store/types.ts'
 import { appendFrom, authorizeMessage, movedOn, ownedBy, seenFor, untilApplied, type Along, type AlongEach, type Events, type Identity, type WriteContext } from './writes.ts'
+import { permitsReview, type ReviewCapability } from './review-capability.ts'
+import { readReviewViews } from './review-view.ts'
 
 /** The shortest and the longest lease this board gives, in seconds. */
 export const LEASE_MIN_S = 30
@@ -805,13 +807,41 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
     },
 
     /** Assigns a task to one of its owner's actors, or with null to anyone who may claim it. A claim it has stays. */
-    async assign(identity: Identity, id: number, actor: string | null): Promise<{ task: MessageView }> {
+    async assign(identity: Identity, id: number, actor: string | null, review?: { binding: ReviewCapability; fromStamp: number; fromActor: string; ask?: number; askRevision?: number; asks?: { ask: number; askRevision: number }[] }): Promise<{ task: MessageView }> {
       const task = await taskOf(identity.principal.access, id)
       owns(identity, task)
       const assigned = ownActor(task.task.owner, actor)
-      const root = await changeTask(identity, id, (found) => {
+      const root = await changeTask(identity, id, async (found, position) => {
         if (finished(found.task)) throw conflict('task_finished', `#${id} is ${found.task.state}`)
-        return found.task.for === assigned ? [] : [{ type: 'task.assigned', payload: { id, thread: found.thread, for: assigned, by: identity.author } }]
+        if (!review) return found.task.for === assigned ? [] : [{ type: 'task.assigned', payload: { id, thread: found.thread, for: assigned, by: identity.author } }]
+        const reject = (): never => { throw badRequest('review transfer authority or history could not be verified', 'invalid_review') }
+        const next = ownActor(found.task.owner, actor)
+        const ctx = writes()
+        if (!next || next === found.task.for || found.task.for !== review.fromActor || identity.actor.id !== review.fromActor ||
+            identity.principal.id !== found.task.owner || !identity.principal.access.readable(found.channel) ||
+            !await permitsReview(review.binding, ctx.session, identity, found.channel, 'write')) return reject()
+        const plural = review.asks !== undefined
+        if ((plural && (review.ask !== undefined || review.askRevision !== undefined)) ||
+            !Number.isSafeInteger(review.fromStamp) || review.fromStamp < 1) return reject()
+        const asks = plural ? review.asks : [{ ask: review.ask, askRevision: review.askRevision }]
+        if (!Array.isArray(asks) || asks.length < 1 || asks.length > 64 || asks.some(item =>
+          !item || !Number.isSafeInteger(item.ask) || item.ask! < 1 || !Number.isSafeInteger(item.askRevision) || item.askRevision !== item.ask)) return reject()
+        const sorted = [...asks].sort((a, b) => a.ask! - b.ask!)
+        if (sorted.some((item, i) => i > 0 && item.ask === sorted[i - 1]!.ask)) return reject()
+        const batch = await readReviewViews(ctx, review.binding, identity, { log: review.binding.log, channel: found.channel, front: id,
+          asks: sorted.map(item => item.ask!), through: position })
+        if (batch.kind !== 'complete' || batch.views.length !== sorted.length) return reject()
+        const witnesses: { ask: number; askRevision: number; owner: string; from: string; to: string; fromStamp: number }[] = []
+        for (const [i, item] of sorted.entries()) {
+          const current = batch.views[i]!
+          if (current.ask !== String(item.ask) || current.askRevision !== item.askRevision || current.assignmentStamp !== String(review.fromStamp) ||
+              current.root.task.for !== review.fromActor || current.owner !== found.task.owner || current.producer === next) return reject()
+          witnesses.push({ ask: item.ask!, askRevision: item.askRevision!, owner: found.task.owner, from: review.fromActor, to: next, fromStamp: review.fromStamp })
+        }
+        if (!await permitsReview(review.binding, ctx.session, identity, found.channel, 'write') ||
+            await ctx.reads.tables.position() !== position) return reject()
+        return [{ type: 'task.assigned', payload: { id, thread: found.thread, for: next, by: identity.author,
+          ...(plural ? { reviewTransfers: witnesses } : { reviewTransfer: witnesses[0]! }) } }]
       })
       return { task: await shown(identity, root) }
     },

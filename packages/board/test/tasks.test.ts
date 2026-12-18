@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -93,7 +94,7 @@ describe('a task', () => {
     expect(made.status).toBe(201)
     const root = made.body.task as MessageView
     expect(root).toMatchObject({ channel: 'work', text: 'fix CVE-123 in acme/web', re: null, by: { actor: ADA }, labels: { step: 'fix', 'board.task': 'ready' } })
-    expect(root.task).toEqual({ state: 'ready', owner: ADA, by: ADA, for: null, needs: [], epoch: 0, claim: null, blocked: null, result: null, reason: null })
+    expect(root.task).toEqual({ state: 'ready', owner: ADA, by: ADA, for: null, needs: [], epoch: 0, claim: null, blocked: null, result: null, reason: null, readyTransition: null })
     expect(made.body.claim).toBeUndefined()
 
     // Anyone who reads the channel reads it, replies in it, and finds it by its state.
@@ -1574,9 +1575,13 @@ describe('task events', () => {
     expect(types(everything).filter((type) => type === 'task.renewed')).toHaveLength(1)
     // No view carries a claim's token, or its hash: not an event's payload, nor a message's task.
     for (const seen of [JSON.stringify(everything), JSON.stringify((await ada('GET', `/messages/${first.id}`)).body), JSON.stringify((await ada('GET', '/tasks?state=all')).body)]) {
-      for (const secret of [held.token, again.token, last.token]) expect(seen).not.toContain(secret)
+      // A ready transition has its own public digest. Check each actual claim hash even inside that stamp.
+      for (const secret of [held.token, again.token, last.token]) {
+        expect(seen).not.toContain(secret)
+        expect(seen).not.toContain(createHash('sha256').update(secret).digest('hex'))
+      }
       expect(seen).not.toMatch(/"token"/)
-      expect(seen).not.toMatch(/[0-9a-f]{64}/)
+      expect(seen.replace(/"readyTransition":\{"cursor":"\d+","stamp":"[0-9a-f]{64}"\}/g, '')).not.toMatch(/[0-9a-f]{64}/)
     }
   })
 

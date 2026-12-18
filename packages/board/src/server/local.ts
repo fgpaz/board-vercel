@@ -2,7 +2,8 @@
 // engine, with its pieces chosen here.
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
-import { a2 } from './a2.ts'
+import { a2, type ReplicaReviewSelector } from './a2.ts'
+import type { PurposeAuthority, PurposeDecisionInput } from './purpose-decision.ts'
 import type { Backend, BoardBinding, Caller, ProtocolMethods, Trust } from './backend.ts'
 import { fsBlob, memoryBlob } from './blob.ts'
 import { HttpError } from './errors.ts'
@@ -33,6 +34,10 @@ export type LocalOptions = {
    * no read by ID for a caller, no channel scan and no route. Absent, nothing is composed.
    */
   canaryNotice?: CanarySelector
+  /** Synthetic isolated replica only: one fixed review read and a trusted fixture caller supplier. */
+  replicaReview?: ReplicaReviewSelector
+  /** Private composition on an already-open isolated store only. */
+  privatePurpose?: PurposeAuthority
 }
 
 /** `given`, checked once at construction: a positive message ID, a channel and a destination. */
@@ -45,6 +50,15 @@ function canarySelectorOf(given: CanarySelector): CanarySelector {
   return Object.freeze({ messageId, channel, destination })
 }
 
+function replicaReviewSelectorOf(given: ReplicaReviewSelector): ReplicaReviewSelector {
+  if (given.isolated !== true || typeof given.caller !== 'function' ||
+      !Number.isSafeInteger(given.front) || given.front < 1 || !Number.isSafeInteger(given.ask) || given.ask <= given.front ||
+      [given.log, given.origin, given.channel].some(value => typeof value !== 'string' || !value.trim() || value !== value.trim() || value.includes('\0')))
+    throw new TypeError('invalid isolated replica review selector')
+  return Object.freeze({ isolated: true, log: given.log, origin: given.origin, channel: given.channel,
+    front: given.front, ask: given.ask, caller: given.caller })
+}
+
 /** A board kept in this process. `close()` closes its file, once nothing uses it. */
 export type LocalBackend = Backend & {
   /** Stops its timers and closes the board's file. What was still to send doesn't, as after a restart. */
@@ -54,6 +68,8 @@ export type LocalBackend = Backend & {
    * exact message in the shape the notices port expects. It takes only a signal, never an ID.
    */
   canaryNotice(signal?: AbortSignal): Promise<CanaryMessage | null>
+  /** Fixed fixture-only read, or null without opt-in; never a network route. */
+  replicaReview(signal?: AbortSignal): Promise<Awaited<ReturnType<NonNullable<ReturnType<typeof a2>['replicaReview']>>> | null>
 }
 
 /** A board's name that is its own file's: lowercase letters, digits, `_`, and `-`, and no device name Windows keeps. */
@@ -95,6 +111,10 @@ export function local(options: LocalOptions = {}): LocalBackend {
   const dir = resolve(options.dir ?? '.board')
   // The selector is checked before anything serves, and never read again from outside.
   const canaryNotice = options.canaryNotice === undefined ? undefined : canarySelectorOf(options.canaryNotice)
+  const privatePurpose = options.privatePurpose
+  if ((options.replicaReview || privatePurpose) && !options.memory && options.dir === undefined)
+    throw new TypeError('isolated replica review requires an explicit directory or memory store')
+  const replicaReview = options.replicaReview === undefined ? undefined : replicaReviewSelectorOf(options.replicaReview)
   let binding: BoardBinding | null = null
   let opening: Promise<{ backend: ReturnType<typeof a2>; store: BoardStore; scheduler: LocalScheduler; blob: ReturnType<typeof fsBlob>; stopSweep: () => Promise<void> }> | null = null
 
@@ -134,7 +154,8 @@ export function local(options: LocalOptions = {}): LocalBackend {
         if (timer) clearInterval(timer)
         await sweeping
       }
-      const backend = a2({ store, scheduler, blob, ...(canaryNotice === undefined ? {} : { canary: canaryNotice }) })
+      const backend = a2({ store, scheduler, blob, ...(canaryNotice === undefined ? {} : { canary: canaryNotice }),
+        ...(replicaReview === undefined ? {} : { replicaReview }), ...(privatePurpose && { privatePurpose }) })
       backend.bind(bound)
       try {
         await backend.recoverLeases()
@@ -160,7 +181,17 @@ export function local(options: LocalOptions = {}): LocalBackend {
     // The board lives here: board() lets its people and own deployments in by default.
     keeps: true,
     trust: {
+      ...(privatePurpose && { decidePurpose: async (s: PurposeDecisionInput) => {
+        // A probe must never open a store, recover leases or start timers.
+        if (!opening) return { allow: false as const }
+        const active = opening
+        try {
+          const { backend } = await active
+          return active === opening && backend.trust.decidePurpose ? await backend.trust.decidePurpose(s) : { allow: false as const }
+        } catch { return { allow: false as const } }
+      } }),
       grants: async () => (await open()).backend.trust.grants(),
+      grantGeneration: async (id: string) => (await open()).backend.trust.grantGeneration?.(id) ?? null,
     } satisfies Trust,
     bind(given: BoardBinding) {
       if (binding) throw new Error('local: this backend already serves a board: create one local() per board()')
@@ -169,6 +200,11 @@ export function local(options: LocalOptions = {}): LocalBackend {
     async canaryNotice(signal?: AbortSignal) {
       const { backend } = await open()
       return backend.canary === undefined ? null : backend.canary(signal)
+    },
+    async replicaReview(signal?: AbortSignal) {
+      if (replicaReview === undefined) return null
+      const { backend } = await open()
+      return backend.replicaReview ? backend.replicaReview(signal) : null
     },
     async close() {
       const opened = opening
