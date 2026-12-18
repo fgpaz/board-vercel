@@ -6,8 +6,8 @@ import { createLocalJWKSet, errors, jwtVerify } from 'jose'
 // Deliberadamente no decide admisión por sí solo: no escribe ACL, no mapea personas ni
 // instalaciones y no concede permisos. Recibe `issuer`, `jwksUri`, `audience`, `tenant` y
 // `clientId` por configuración, así que mover el emisor candidato es cambiar refs y no código.
-// No consulta Cloudflare Access. Este módulo aún no está conectado a ninguna ruta;
-// verificar un token no concede acceso ni crea una identidad en Board.
+// No consulta Cloudflare Access. Verificar un token no concede acceso ni crea una
+// identidad en Board; la admisión y los grants siguen en Board.
 //
 // Este módulo reemplaza a los dos intentos previos (`ff90077c` con JWKS local fijado y
 // `ec5ad482` `oidc-bank.mjs`): ninguno refresca el JWKS ante un `kid` nuevo, que CT-CAVERNA-14
@@ -15,7 +15,7 @@ import { createLocalJWKSet, errors, jwtVerify } from 'jose'
 // verificadores en paralelo.
 
 const BEARER = /^Bearer ([^\s,]+)$/i
-const MAX_LIFETIME_SECONDS = 300
+const MAX_LIFETIME_SECONDS = 299
 const MAX_TOKEN_LENGTH = 8192
 const MAX_JWKS_KEYS = 64
 const PRIVATE_JWK_MEMBERS = ['d', 'k', 'p', 'q', 'dp', 'dq', 'qi', 'oth']
