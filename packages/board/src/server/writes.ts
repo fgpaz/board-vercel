@@ -497,6 +497,8 @@ async function commitPost(
       rows = await appendFrom(ctx, async () => {
         const position = await ctx.reads.tables.position()
         const witness = await reviewWitness(ctx, input, review, { channel, re, replyTo, thread }, position)
+        if (review.signal?.aborted || !await permitsReview(review.binding, ctx.session, identity, channel, 'write'))
+          throw badRequest('review authority expired', 'invalid_review')
         if (await ctx.reads.tables.position() !== position) throw movedOn()
         return { position, events: events.map((event) => event.type === 'message.posted'
           ? { ...event, payload: { ...event.payload, review: witness } } : event) as Events }

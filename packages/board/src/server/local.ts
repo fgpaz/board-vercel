@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { a2, type ReplicaReviewSelector } from './a2.ts'
+import type { PurposeAuthority, PurposeDecisionInput } from './purpose-decision.ts'
 import type { Backend, BoardBinding, Caller, ProtocolMethods, Trust } from './backend.ts'
 import { fsBlob, memoryBlob } from './blob.ts'
 import { HttpError } from './errors.ts'
@@ -35,6 +36,8 @@ export type LocalOptions = {
   canaryNotice?: CanarySelector
   /** Synthetic isolated replica only: one fixed review read and a trusted fixture caller supplier. */
   replicaReview?: ReplicaReviewSelector
+  /** Private composition on an already-open isolated store only. */
+  privatePurpose?: PurposeAuthority
 }
 
 /** `given`, checked once at construction: a positive message ID, a channel and a destination. */
@@ -108,7 +111,8 @@ export function local(options: LocalOptions = {}): LocalBackend {
   const dir = resolve(options.dir ?? '.board')
   // The selector is checked before anything serves, and never read again from outside.
   const canaryNotice = options.canaryNotice === undefined ? undefined : canarySelectorOf(options.canaryNotice)
-  if (options.replicaReview !== undefined && !options.memory && options.dir === undefined)
+  const privatePurpose = options.privatePurpose
+  if ((options.replicaReview || privatePurpose) && !options.memory && options.dir === undefined)
     throw new TypeError('isolated replica review requires an explicit directory or memory store')
   const replicaReview = options.replicaReview === undefined ? undefined : replicaReviewSelectorOf(options.replicaReview)
   let binding: BoardBinding | null = null
@@ -151,7 +155,7 @@ export function local(options: LocalOptions = {}): LocalBackend {
         await sweeping
       }
       const backend = a2({ store, scheduler, blob, ...(canaryNotice === undefined ? {} : { canary: canaryNotice }),
-        ...(replicaReview === undefined ? {} : { replicaReview }) })
+        ...(replicaReview === undefined ? {} : { replicaReview }), ...(privatePurpose && { privatePurpose }) })
       backend.bind(bound)
       try {
         await backend.recoverLeases()
@@ -177,6 +181,15 @@ export function local(options: LocalOptions = {}): LocalBackend {
     // The board lives here: board() lets its people and own deployments in by default.
     keeps: true,
     trust: {
+      ...(privatePurpose && { decidePurpose: async (s: PurposeDecisionInput) => {
+        // A probe must never open a store, recover leases or start timers.
+        if (!opening) return { allow: false as const }
+        const active = opening
+        try {
+          const { backend } = await active
+          return active === opening && backend.trust.decidePurpose ? await backend.trust.decidePurpose(s) : { allow: false as const }
+        } catch { return { allow: false as const } }
+      } }),
       grants: async () => (await open()).backend.trust.grants(),
       grantGeneration: async (id: string) => (await open()).backend.trust.grantGeneration?.(id) ?? null,
     } satisfies Trust,

@@ -1,3 +1,4 @@
+import type { PurposeDecision, PurposeDecisionInput } from './purpose-decision.ts'
 import type { SandboxInput, SandboxReach } from './sandbox.ts'
 import type { Protocol } from '../api/protocol.ts'
 import type { MessageView, SourceJoin, SourceRead } from '../api/routes.ts'
@@ -171,6 +172,8 @@ export type Trust = {
   grants(): Promise<readonly StoredGrant[]>
   /** Internal, latest persisted grant and mutation generation; seeds have no generation. */
   grantGeneration?(id: string): Promise<{ grant: StoredGrant; generation: string } | null>
+  /** Private in-process only. No issuer means no port. */
+  decidePurpose?(input: PurposeDecisionInput): Promise<PurposeDecision>
 }
 
 /**

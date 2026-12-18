@@ -6,6 +6,7 @@ import { consumer, createServer, type A2Scheduler, type ConsumerContext } from '
 import { boardContract, inboxContract, INBOXES_SESSION, inboxSession, SCHEDULES_SESSION, type InboxEvent } from '../contract/contract.ts'
 import { BOARD_SESSION, type BoardEvent, type BoardEvents } from '../contract/events.ts'
 import { createTrust } from './trust.ts'
+import { createPurposeDecision, type PurposeAuthority, type PurposeDecisionInput } from './purpose-decision.ts'
 import { createSchemas } from './schemas.ts'
 import type { ExternalAuthor, Link, Origin } from '../contract/external.ts'
 import { actorsReducer, channelsReducer } from '../contract/reducers.ts'
@@ -74,6 +75,7 @@ export type A2Options = {
   canary?: CanarySelector
   /** Fixture-only read binding, supplied by local() for an intentionally isolated replica. */
   replicaReview?: ReplicaReviewSelector
+  privatePurpose?: PurposeAuthority
 }
 
 /** Caller provider is trusted fixture composition, never a request or external identity source. */
@@ -1471,6 +1473,7 @@ function build(options: A2Options, binding: BoardBinding) {
     schedules,
     tasks,
     trust: access.trust,
+    decidePurpose: options.privatePurpose && createPurposeDecision(writes, binding, access.trust, options.privatePurpose),
     /** The scheduler's callback, for every A2 server behind the board. */
     scheduler: options.scheduler
       ? options.scheduler.handler(...servers)
@@ -1518,6 +1521,8 @@ export function a2(options: A2Options) {
     keeps: true,
     // Its grants, in its log: board() checks requests against them.
     trust: {
+      // Do not start schedule catch-up for a read-only decision.
+      ...(options.privatePurpose && { decidePurpose: (s: PurposeDecisionInput) => now().decidePurpose!(s) }),
       grants: async () => (await ready()).trust.grants(),
       grantGeneration: async (id: string) => (await ready()).trust.grantGeneration?.(id) ?? null,
     } satisfies Trust,

@@ -9,7 +9,12 @@ type ReviewViewInput = { log: string; channel: string; front: number; ask: numbe
 
 /** Internal exact replica view. An incomplete answer is never evidence of no reply. */
 export async function readReviewView(ctx: WriteContext, binding: ReviewCapability, identity: Identity, input: ReviewViewInput) {
-  const result = await readReviewViews(ctx, binding, identity, { ...input, asks: [input.ask] })
+  return readReviewAt(ctx, binding, identity, input, input.through)
+}
+
+/** Only the private probe may supply an authenticated older cut. Fence it against today's head. */
+export async function readReviewAt(ctx: WriteContext, binding: ReviewCapability, identity: Identity, input: ReviewViewInput, head: number) {
+  const result = await projectReviews(ctx, binding, identity, { ...input, asks: [input.ask] }, head)
   return result.kind === 'complete' ? result.views[0]! : incomplete
 }
 
@@ -20,12 +25,20 @@ export async function readReviewViews(
   identity: Identity,
   input: { log: string; channel: string; front: number; asks: readonly number[]; through: number; signal?: AbortSignal },
 ) {
+  return projectReviews(ctx, binding, identity, input, input.through)
+}
+
+async function projectReviews(
+  ctx: WriteContext, binding: ReviewCapability, identity: Identity,
+  input: Parameters<typeof readReviewViews>[3], head: number,
+) {
   const { front, asks, through, channel, log } = input
+  if (!Number.isSafeInteger(head) || head < through) return incomplete
   if (!binding || binding.log !== log || !channel || !Array.isArray(asks) || asks.length < 1 || asks.length > 64 ||
       asks.some(ask => !Number.isSafeInteger(ask) || ask <= front || ask > through) || new Set(asks).size !== asks.length ||
       !await permitsReview(binding, ctx.session, identity, channel, 'read')) return incomplete
   try {
-    if ((await ctx.session.state(channelsReducer, { through: 'latest' })).index !== through) return incomplete
+    if ((await ctx.session.state(channelsReducer, { through: 'latest' })).index !== head) return incomplete
     const history = await readReviewHistoryPaged(ctx.session, front, through, { pageSize: 256, maxRelevant: 10_000, signal: input.signal })
     if (history.kind !== 'complete') return incomplete
     await ctx.reads.ensure(through)
@@ -97,7 +110,7 @@ export async function readReviewViews(
       views.push(view)
     }
     if (input.signal?.aborted || !await permitsReview(binding, ctx.session, identity, channel, 'read') ||
-        (await ctx.session.state(channelsReducer, { through: 'latest' })).index !== through) return incomplete
+        (await ctx.session.state(channelsReducer, { through: 'latest' })).index !== head) return incomplete
     return { kind: 'complete' as const, views }
   } catch { return incomplete }
 }
