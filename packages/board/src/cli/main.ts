@@ -1639,6 +1639,16 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         // A board older than this CLI answers /links with its discovery document. Its 404 stays: a
         // current board's means the link isn't one it synced.
         if (link && !Array.isArray((thread as { replies?: unknown }).replies)) throw outdated("This board can't read links.")
+        // --compact keeps the root to what places a reply: the board's own compact view of it, no text.
+        if (flags.compact) {
+          if (link) throw usage("Can't use --compact with a link. Read the thread by its ID.")
+          const root = (await board.compactMessage(thread.message.id)).message
+          if (root.id !== thread.message.id) throw new Error('root changed while reading')
+          if (flags.json) {
+            const replies = flags.after !== undefined || (flags.label?.length ?? 0) > 0 ? narrowedReplies(thread, { after: after === undefined || !isMessageRef(after) }) : thread.replies
+            return result({ message: root, replies, ...('next' in thread ? { next: (thread as { next?: unknown }).next } : {}) }), 0
+          }
+        }
         // What narrows it is narrowed here, from the replies it came with.
         const narrowed = flags.after !== undefined || (flags.label?.length ?? 0) > 0
         const replies = narrowed ? narrowedReplies(thread, { after: link || after === undefined || !isMessageRef(after) }) : thread.replies
