@@ -364,7 +364,7 @@ async function dispatch(incoming, outgoing, origin) {
     try {
       const headers = new Headers()
       for (const name of ['authorization', 'cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
-      const identity = await authenticate({ headers })
+      const identity = await authenticate({ headers, method: incoming.method ?? 'GET', url: new URL(incoming.url ?? '/', origin).href })
       if (!identity) {
         reply(401, { error: { code: 'unauthorized', message: 'unauthenticated' } })
         return
@@ -395,7 +395,7 @@ async function dispatch(incoming, outgoing, origin) {
     try {
       const headers = new Headers()
       for (const name of ['authorization', 'cf-access-jwt-assertion', 'cookie']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
-      const identity = await authenticate({ headers })
+      const identity = await authenticate({ headers, method: incoming.method ?? 'GET', url: new URL(incoming.url ?? '/', origin).href })
       if (!identity) {
         reply(401, { error: { code: 'unauthorized', message: 'unauthenticated' } })
         return

@@ -27,6 +27,10 @@ export type CallerRequest = {
   audience: string
   /** Its headers, for a verifier that recognizes a session of its own: a same-site page's cookie, say. */
   headers: Headers
+  /** The request's HTTP method, for a verifier that binds a proof to it (DPoP `htm`). */
+  method?: string
+  /** The request's full URL, for a verifier that binds a proof to it (DPoP `htu`). */
+  url?: string
 }
 
 /** `external`: a platform user writing through sync (`slack:user:U0456`). A local board's people are `local:user:<name>`. */
