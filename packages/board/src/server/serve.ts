@@ -344,7 +344,7 @@ export async function createServe(context: BoardContext): Promise<Serve> {
     const credential = header.match(/^Bearer\s+(.+)$/i)?.[1] ?? null
     // Only a token is checked against the audience: a request without one (a cookie, no one) needs no URL to be sure of.
     const audience = credential === null ? (options.url?.replace(/\/+$/, '') ?? at) : audienceOf(at)
-    return { credential, claims: claimsOf(request.headers), audience, headers: request.headers }
+    return { credential, claims: claimsOf(request.headers), audience, headers: request.headers, method: request.method, url: request.url }
   }
 
   /** A request's caller, verified: who it is, and what `access` lets it do now. */
