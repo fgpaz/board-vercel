@@ -1,6 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose'
 import { markVerified } from '@vercel/board/local-server'
+import { installationSub } from './access.mjs'
+import { deviceBindings, deviceOperation } from './caverna-installations.mjs'
 import { createCavernaBearerVerifier } from './caverna-token.mjs'
 
 const AUTH_SCHEME = /^([A-Za-z]+) ([^\s,]+)$/
@@ -107,7 +109,7 @@ async function verifyDpopProof({ proof, token, method, url, expectedJkt, nowMs, 
 }
 
 // This catalog is deployment-owned; neither token claims nor a photo can create an alias.
-export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch: fetchImpl, clock = Date.now }) {
+export function cavernaApiAuth({ env, access, custody, teamDomain, people, installations = new Map(), fetch: fetchImpl, clock = Date.now }) {
   const mode = env.BOARD_CAVERNA_API ?? 'off'
   if (!['off', 'on'].includes(mode)) throw new TypeError('BOARD_CAVERNA_API is off or on')
   if (mode === 'off') return async (request) => request.headers.has('authorization') ? null : access(request)
@@ -125,12 +127,14 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
   if (!bindings.size) throw new TypeError('BOARD_CAVERNA_PERSON_BINDINGS is required')
   if (env.BOARD_CAVERNA_API_CLIENT_ID === CAVERNA_DEVICE_CLIENT_ID)
     throw new TypeError('BOARD_CAVERNA_API_CLIENT_ID must name the person client, not mi-mcp-dispositivo')
-  const verifier = createCavernaBearerVerifier({
+  const devices = deviceBindings(env.BOARD_CAVERNA_DEVICE_BINDINGS, installations)
+  const config = {
     issuer: env.BOARD_CAVERNA_API_ISSUER, jwksUri: env.BOARD_CAVERNA_API_JWKS_URI,
     audience: env.BOARD_CAVERNA_API_AUDIENCE, tenant: env.BOARD_CAVERNA_API_TENANT,
-    clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'user',
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), clock,
-  })
+  }
+  const verifier = createCavernaBearerVerifier({ ...config, clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'user' })
+  const deviceVerifier = devices.size && createCavernaBearerVerifier({ ...config, clientId: CAVERNA_DEVICE_CLIENT_ID })
   const replay = new Map()
   return async (request) => {
     const headers = request?.headers
@@ -148,10 +152,13 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
       verifiedHeaders = new Headers(headers)
       verifiedHeaders.set('authorization', `Bearer ${token}`)
     }
-    const verified = await verifier.check(verifiedHeaders)
-    if (!verified.identity) return null
+    // Unverified client_id selects one verifier only. The verifier independently checks it.
     let payload
     try { payload = decodeJwt(token) } catch { return null }
+    const isDevice = payload.client_id === CAVERNA_DEVICE_CLIENT_ID
+    if (isDevice && (!deviceVerifier || scheme !== 'dpop')) return null
+    const verified = await (isDevice ? deviceVerifier : verifier).check(verifiedHeaders)
+    if (!verified.identity) return null
     const cnf = cnfOf(payload)
     if (scheme === 'bearer') {
       // A token bound to a key (cnf.jkt) is never accepted as a bearer token.
@@ -174,6 +181,17 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
     const name = bindings.get(binding.access.sub)
     const person = people.get(name)
     if (!person) return null
+    if (isDevice) {
+      const entry = devices.get(identity.device)
+      if (!entry || entry.subject !== identity.sub || entry.jkt !== cnf.jkt || entry.node.person !== name
+        || !deviceOperation(request.method, targetUri(request.url), payload.scope, identity.audience)) return null
+      const sub = installationSub(name, entry.node.machine)
+      return markVerified({
+        id: `oidc:${new URL(issuer).host.toLowerCase()}:${sub}`,
+        kind: 'workflow', handle: entry.node.name, expiresAt: identity.expiresAt,
+        facts: { issuer: 'oidc', iss: issuer, claims: { sub, email: person.email, person: name }, cavernaBearer: true },
+      })
+    }
     return markVerified({
       id: `oidc:${new URL(issuer).host.toLowerCase()}:${encodeURIComponent(name)}`,
       kind: 'person', handle: name, expiresAt: identity.expiresAt,

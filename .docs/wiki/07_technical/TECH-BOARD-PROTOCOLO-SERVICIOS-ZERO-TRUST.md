@@ -12,6 +12,8 @@ links:
       role: behavior
     - path: apps/babel-board/src/caverna-auth.mjs
       role: behavior
+    - path: apps/babel-board/src/caverna-installations.mjs
+      role: behavior
     - path: apps/babel-board/src/protected-resource.mjs
       role: behavior
     - path: apps/babel-board/src/board-membership-route.mjs
@@ -55,29 +57,19 @@ Esta página describe el estado implementado y las brechas verificadas contra el
 
 ## Compatibilidad de clientes: `caverna-executor` y `mi-mcp-dispositivo`
 
-El pin #32224 de la Task #31464 pidió resolver el encaje del cliente DPoP de dispositivo `mi-mcp-dispositivo` con el cliente personal existente `caverna-executor`, sin debilitar controles, sin habilitar clientes nuevos por defecto ni confundir persona con equipo. La comparación siguiente es la verificada contra el contrato central v2, CT-CAVERNA-14/15, el código de `apps/babel-board` y sus pruebas sintéticas.
+The personal verifier accepts its configured client and exact scope `user`. It cannot use the device client. The installation verifier is off by default, including in compose. Discovery of scopes is not evidence of a device grant.
 
-| Dimensión | `caverna-executor` (carril personal vigente) | `mi-mcp-dispositivo` (cliente de dispositivo DPoP) | Decisión y brecha en Board |
-|---|---|---|---|
-| Rol de identidad | Cliente del token personal; el sujeto se resuelve contra la foto de membresía a una persona configurada (`kind: person`). | Cliente público de alta y canje de dispositivo; identifica a un equipo/nodo aprobado en Caverna con `device` y `cnf.jkt`. | No se mapea a persona. Board no tiene hoy vínculo contrato-aprobado de `device` a una instalación ni a un `person@machine`; inventarlo confundiría equipo con persona. |
-| `client_id` | Exactamente el configurado en `BOARD_CAVERNA_API_CLIENT_ID` (compose: `caverna-executor`). | Exactamente `mi-mcp-dispositivo`. | El carril personal acepta sólo el cliente configurado. Configurar `mi-mcp-dispositivo` como cliente personal se rechaza al arrancar. |
-| Alcance (`scope`) | Exactamente `user`. | Scopes por aplicación de su recurso: `board:read`, `board:write` y `offline_access` para renovar; Caverna los emite como cadena separada por espacios. | Board no tiene contrato que traduzca `board:read`/`board:write` a permisos de su ACL (`read`, `post`, `react`, `label`, etc.); no se acepta el scope de aplicación en el carril personal. |
-| DPoP y `cnf.jkt` | Token sin `cnf` puede entrar como `Bearer` en transición; token con `cnf.jkt` exige `Authorization: DPoP` y prueba `DPoP` válida con `htm`, `htu`, `iat`, `jti` y `ath`, más rechazo de repetición. | DPoP obligatorio desde el inicio; el token de dispositivo lleva `cnf.jkt` y cada pedido presenta `Authorization: DPoP` y prueba `DPoP`. | El verificador ya valida DPoP y `cnf.jkt` para tokens atados. Un token `mi-mcp-dispositivo` no entra por el carril personal, aunque la prueba sea válida. |
-| Audiencia, emisor, tenant y vigencia | `aud` exacta `https://board.contedi.com/api/board`, emisor canónico de Caverna, `tenant` configurado, `typ: at+jwt`, `RS256`, `0 < exp − iat ≤ 299 s`. | La misma audiencia exacta de Board, emisor canónico, tenant y perfil de vigencia del protocolo. | Ya alineado en `createCavernaBearerVerifier` y en compose; metadata RFC 9728 y desafío 401 publicados para el recurso de Board. |
-| Principal y grants | Persona configurada (`kind: person`) con la ACL y grants existentes de Board; el rol de la foto no concede permisos. | Identidad de equipo/nodo; los grants de Board no nombran dispositivos ni tienen semilla `installation:*` para ellos. | No se crean claims, principales ni grants nuevos. Sin binding y autorización aprobados, la respuesta correcta es denegar. |
-| Estado por defecto | Único cliente configurado en `compose.yaml`; el carril Caverna sigue opt-in (`BOARD_CAVERNA_API=on`). | No está configurado en compose ni en el verificador personal. | Sin habilitación por defecto. El guard local de compose y las pruebas impiden que se cuele como cliente personal. |
-| Datos faltantes para admitirlo | No falta nada para el carril personal actual. | Falta contrato de binding `device`→instalación/equipo en Board, definición de cómo `board:read`/`board:write` se aplican a la ACL y grants aprobados para esa identidad. | Hasta que existan esos datos, el token `mi-mcp-dispositivo` se rechaza en la API de Board (`401` en la práctica) y no se emiten claims ni permisos inventados. |
+With API and membership enabled, `BOARD_CAVERNA_DEVICE_BINDINGS` is a private deployment JSON array. Each row pins exactly `subject`, `device`, `jkt` (public key thumbprint), and `installation` (existing person@machine). Devices, keys and installation names must be unique. Do not publish real rows. A verified device token and proof must match the row, audience, issuer, tenant, and current membership owner. The resulting identity is the existing installation workflow, never the person. Removing a row and restarting disables that mapping. No new grants are seeded.
 
-Pruebas sintéticas que sostienen la matriz (sin tráfico real ni secretos):
-
-- `apps/babel-board/test/caverna-auth.test.mjs`: aceptación de tokens DPoP y Bearer del cliente personal, rechazo de tokens `mi-mcp-dispositivo` con prueba DPoP válida y con alcance `user`, y rechazo de arranque si se configura `mi-mcp-dispositivo` como cliente personal.
-- `apps/babel-board/test/caverna-token.test.mjs`: rechazo por `client_id` de tokens `mi-mcp-dispositivo` con alcance de aplicación o `user`, verificación del límite de 299 s, audiencia exacta, alcance `user` y metadata RFC 9728; guard de `compose.yaml` que exige `caverna-executor` y la audiencia unificada y prohíbe `mi-mcp-dispositivo`.
+- `board:read`: mounted GET for me, openapi.json, actors, threads, tasks, messages and numeric message IDs.
+- Also `board:write`: mounted POST for messages and tasks, plus claim, renew, release, complete and block on numeric Task IDs. `offline_access` grants no operation. Other scopes and routes are not admitted.
+- Board grants remain independently necessary. The local HTTP integration in `apps/babel-board/test/caverna-auth.test.mjs` checks an allowed post, a denied post under the same token, and a read-only token. This does not establish live issuance, a production installation binding or approval to remove Access.
 
 ## Brechas y cambio mínimo pendiente en Board
 
 - Mantener la audiencia exacta de Board, la metadata RFC 9728 y el desafío `WWW-Authenticate` ya publicados, y no habilitar clientes nuevos por defecto.
 - Verificar tokens de Caverna para personas y equipos en lugar de tokens de servicio de Cloudflare Access en las rutas de API/MCP. El carril personal Caverna existe opt-in; falta retirar Access como identidad de máquina en el resto.
-- La verificación DPoP con `cnf.jkt`, `htm`, `htu`, `iat`, `jti` y `ath` ya está implementada para tokens atados en el carril personal; falta admitir el cliente de dispositivo cuando existan el contrato de binding de equipo, la traducción de alcances y los grants aprobados.
+- La verificación DPoP con `cnf.jkt`, `htm`, `htu`, `iat`, `jti` y `ath` ya está implementada para tokens atados en el carril personal; falta verificar en producción la emisión, el vínculo aprobado y los grants del equipo antes de activar el carril.
 - Pasar la recepción de la foto de membresía y el canario de avisos v1 a token de Caverna por audiencia, sin depender de Access como identidad de máquina.
 - Mantener los grants y la ACL de Board como autorización del dato; no hay que migrar permisos al token.
 - No reenviar credenciales; cualquier salida a otro servicio o a un MCP de terceros sigue las reglas de su propio destino y el canje RFC 8693 sólo se implementa si aparece un caso real de dos saltos internos.
