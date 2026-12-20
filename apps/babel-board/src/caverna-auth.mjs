@@ -15,6 +15,11 @@ const DPOP_REPLAY_MAX_ENTRIES = 10_000
 const DPOP_JKT = /^[A-Za-z0-9_-]{43}$/
 const PRIVATE_JWK_MEMBERS = ['d', 'k', 'p', 'q', 'dp', 'dq', 'qi', 'oth']
 
+// The personal lane is a person delegation through caverna-executor. The device
+// client is a separate team/node identity and must never be configured as its
+// person client, even if a future operator tries to alias them.
+export const CAVERNA_DEVICE_CLIENT_ID = 'mi-mcp-dispositivo'
+
 const nonEmpty = (value) => typeof value === 'string' && value.length > 0 && value === value.trim()
 const sha256Base64url = (value) => createHash('sha256').update(value).digest('base64url')
 
@@ -118,6 +123,8 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
     names.add(name)
   }
   if (!bindings.size) throw new TypeError('BOARD_CAVERNA_PERSON_BINDINGS is required')
+  if (env.BOARD_CAVERNA_API_CLIENT_ID === CAVERNA_DEVICE_CLIENT_ID)
+    throw new TypeError('BOARD_CAVERNA_API_CLIENT_ID must name the person client, not mi-mcp-dispositivo')
   const verifier = createCavernaBearerVerifier({
     issuer: env.BOARD_CAVERNA_API_ISSUER, jwksUri: env.BOARD_CAVERNA_API_JWKS_URI,
     audience: env.BOARD_CAVERNA_API_AUDIENCE, tenant: env.BOARD_CAVERNA_API_TENANT,

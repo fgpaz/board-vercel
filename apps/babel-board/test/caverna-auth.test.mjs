@@ -28,7 +28,7 @@ const fetchJwks = async (url, init) => {
 
 const fallback = { id: 'fallback', kind: 'person', handle: 'access' }
 
-function fixture({ nowMs = now * 1000 } = {}) {
+function fixture({ nowMs = now * 1000, env = {} } = {}) {
   const auth = cavernaApiAuth({
     env: {
       BOARD_CAVERNA_API: 'on',
@@ -38,6 +38,7 @@ function fixture({ nowMs = now * 1000 } = {}) {
       BOARD_CAVERNA_API_TENANT: 'ten_x',
       BOARD_CAVERNA_API_CLIENT_ID: 'caverna-executor',
       BOARD_CAVERNA_PERSON_BINDINGS: 'u_access_1=alice',
+      ...env,
     },
     access: async () => fallback,
     custody: {
@@ -53,8 +54,8 @@ function fixture({ nowMs = now * 1000 } = {}) {
   return { auth }
 }
 
-async function accessToken({ cnf, sub = 'u_1', jti = 'j_1' } = {}) {
-  const payload = { sub, jti, tenant: 'ten_x', client_id: 'caverna-executor', scope: 'user', device: 'tesla' }
+async function accessToken({ cnf, sub = 'u_1', jti = 'j_1', clientId = 'caverna-executor', scope = 'user', device = 'tesla' } = {}) {
+  const payload = { sub, jti, tenant: 'ten_x', client_id: clientId, scope, device }
   if (cnf !== undefined) payload.cnf = cnf
   return new SignJWT(payload)
     .setProtectedHeader({ alg: 'RS256', typ: 'at+jwt', kid: 'k1' })
@@ -192,4 +193,26 @@ test('malformed or missing cnf.jkt is rejected', async () => {
     assert.equal(await auth(request(token, null, { scheme: 'Bearer' })), null)
     assert.equal(await auth(request(token, await dpopProof(token))), null)
   }
+})
+
+test('mi-mcp-dispositivo DPoP tokens are not admitted through the person client lane', async () => {
+  const { auth } = fixture()
+
+  const deviceToken = await accessToken({
+    cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo',
+    scope: 'board:read board:write offline_access', device: 'node_1',
+  })
+  assert.equal(await auth(request(deviceToken, await dpopProof(deviceToken))), null)
+
+  // Even a user-scoped token from the device client must not become a person identity.
+  const userScoped = await accessToken({ cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo', scope: 'user' })
+  assert.equal(await auth(request(userScoped, await dpopProof(userScoped))), null)
+  assert.equal(await auth(request(userScoped, null, { scheme: 'Bearer' })), null)
+})
+
+test('configuring mi-mcp-dispositivo as the person client refuses startup', () => {
+  assert.throws(
+    () => fixture({ env: { BOARD_CAVERNA_API_CLIENT_ID: 'mi-mcp-dispositivo' } }),
+    /BOARD_CAVERNA_API_CLIENT_ID must name the person client, not mi-mcp-dispositivo/,
+  )
 })
