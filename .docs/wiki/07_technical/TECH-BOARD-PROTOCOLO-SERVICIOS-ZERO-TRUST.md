@@ -12,6 +12,10 @@ links:
       role: behavior
     - path: apps/babel-board/src/caverna-auth.mjs
       role: behavior
+    - path: apps/babel-board/src/caverna-installations.mjs
+      role: behavior
+    - path: apps/babel-board/src/protected-resource.mjs
+      role: behavior
     - path: apps/babel-board/src/board-membership-route.mjs
       role: behavior
     - path: apps/babel-board/src/notices-v1/canary-mount.mjs
@@ -25,7 +29,7 @@ links:
 
 El contrato central es `/mnt/datos/threads/18344-continuidad/protocolo-31319/PROTOCOLO.md`, **v2** (18/12/2026, Task #31319), con estado declarado allí como borrador para revisión de Gabriel. Este documento lo resume para Board sin copiarlo entero y fija cómo se comunican y autentican personas, equipos, agentes y servicios. La decisión local está en [ADR-BOARD-001-PROTOCOLO-SERVICIOS-ZERO-TRUST](../03_architecture/ADR-BOARD-001-PROTOCOLO-SERVICIOS-ZERO-TRUST.md); el estado vigente de identidad y configuración de Board sigue en [TECH-BOARD-IDENTIDAD-CONFIGURACION](./TECH-BOARD-IDENTIDAD-CONFIGURACION.md).
 
-Esta página es normativa para el cambio futuro, no acredita implementación ni modifica el comportamiento actual. Board conserva sus grants y su ACL como autorización del dato: el token sólo identifica al llamador.
+Esta página describe el estado implementado y las brechas verificadas contra el protocolo; no acredita despliegue ni aceptación en uso real. Board conserva sus grants y su ACL como autorización del dato: el token sólo identifica al llamador.
 
 ## Reglas del protocolo
 
@@ -43,20 +47,29 @@ Esta página es normativa para el cambio futuro, no acredita implementación ni 
 
 - **Contrato central v2** — `/mnt/datos/threads/18344-continuidad/protocolo-31319/PROTOCOLO.md` (Task #31319) define reglas, casos de coordinación, DPoP, secretos y orden de trabajo para todos los servicios de Babel.
 - **`apps/babel-board/src/access.mjs`** — verificador vigente de Cloudflare Access: resuelve personas e instalaciones desde la aserción Access. En el protocolo objetivo Access queda limitado a personas; la identidad de programas y equipos pasa a Caverna.
-- **`apps/babel-board/src/caverna-token.mjs`** — verificador local de tokens Caverna con JWKS cacheado y refresco acotado ante `kid` desconocido. Exige `typ: at+jwt`, `aud` como cadena exacta, `iss`, `tenant`, `client_id`, `sub`, `jti`, vigencia y reclamos de perfil; hoy acepta `Bearer` y no comprueba DPoP, `cnf.jkt` ni `ath`.
-- **`apps/babel-board/src/caverna-auth.mjs`** — carril personal opt-in (`BOARD_CAVERNA_API=on`): verifica un bearer Caverna de alcance `user` contra la foto de membresía y, si no hay `Authorization`, conserva Access. El protocolo objetivo no usa Access para programas y exige DPoP y audiencia única también en este carril.
+- **`apps/babel-board/src/caverna-token.mjs`** — verificador local de tokens Caverna con JWKS cacheado y refresco acotado ante `kid` desconocido. Exige `typ: at+jwt`, `alg: RS256`, `aud` como cadena exacta, `iss`, `tenant`, `client_id`, `sub`, `jti`, vigencia `≤ 299 s` y el perfil `exactScope: 'user'`. No interpreta DPoP, `cnf.jkt` ni `ath` por sí solo; eso lo hace la capa de autenticación.
+- **`apps/babel-board/src/caverna-auth.mjs`** — carril personal opt-in (`BOARD_CAVERNA_API=on`): verifica el token Caverna de alcance `user` para el cliente configurado, exige prueba DPoP y `cnf.jkt` cuando el token está atado, rechaza un token atado enviado como `Bearer`, valida `htm`, `htu`, `iat`, `jti`, `ath` y repeticiones, y resuelve a una persona configurada contra la foto de membresía. Un bearer sin `cnf` sigue aceptándose como transición. Sin `Authorization` conserva Access; un `Authorization` inválido no recurre a Access. Rechaza al arrancar si el cliente personal configurado es `mi-mcp-dispositivo`.
+- **`apps/babel-board/src/protected-resource.mjs`** — publica la metadata RFC 9728 del recurso `https://board.contedi.com/api/board` y construye el desafío `WWW-Authenticate` con alcance `user`.
 - **`apps/babel-board/src/board-membership-route.mjs`** — recibe la foto de membresía autenticando con una aserción Access de audiencia exclusiva y `common_name` de token de servicio. Es una brecha frente al protocolo: debe autenticarse con token de Caverna por audiencia y verificación local.
 - **`apps/babel-board/src/notices-v1/canary-mount.mjs`** — el canario de avisos verifica un bearer Caverna con `sub` y `device` fijos y depende de la foto de membresía vigente; no implementa DPoP. Debe alinearse con el token de Caverna del destino y con la audiencia única de Board.
-- **`apps/babel-board/compose.yaml`** — configura la audiencia Caverna de la API como `https://board.contedi.com`. El resumen de ejecución de la Task #31464 registra además la cadena `https://board.contedi.com/api/board` en el contrato OpenAPI; la audiencia exacta debe quedar unificada antes de emitir tokens para Board.
-- **`apps/babel-board/src/server.mjs`** — entrada vigente que monta la verificación Access/Caverna, el carril opt-in y la ruta de membresía. No reenvía tokens a otros servicios; cualquier salida futura debe pedir un token nuevo para su destino.
+- **`apps/babel-board/compose.yaml`** — configura la audiencia Caverna de la API como `https://board.contedi.com/api/board` y el único cliente personal por defecto como `caverna-executor`. No configura ni habilita `mi-mcp-dispositivo`.
+- **`apps/babel-board/src/server.mjs`** — entrada vigente que monta la verificación Access/Caverna, el carril opt-in, la metadata RFC 9728, el desafío `WWW-Authenticate` en 401 y la ruta de membresía. No reenvía tokens a otros servicios; cualquier salida futura debe pedir un token nuevo para su destino.
 
-## Brechas y cambio mínimo en Board
+## Compatibilidad de clientes: `caverna-executor` y `mi-mcp-dispositivo`
 
-El protocolo central y la Task de ejecución #31464 fijan el cambio mínimo pendiente; esta entrega sólo documenta y no modifica código funcional:
+The personal verifier accepts its configured client and exact scope `user`. It cannot use the device client. The installation verifier is off by default, including in compose. Discovery of scopes is not evidence of a device grant.
 
-- Unificar la audiencia exacta de Board y publicar la metadata RFC 9728 y el desafío `WWW-Authenticate` correspondiente.
-- Verificar tokens de Caverna para personas y equipos en lugar de tokens de servicio de Cloudflare Access en las rutas de API/MCP.
-- Validar la vigencia con el tope de `≤ 299 s` (el verificador vigente admite hasta 300 s) y aplicar DPoP obligatorio con `cnf.jkt`, `htm`, `htu`, `iat`, `jti` y `ath`.
+With API and membership enabled, `BOARD_CAVERNA_DEVICE_BINDINGS` is a private deployment JSON array. Each row pins exactly `subject`, `device`, `jkt` (public key thumbprint), and `installation` (existing person@machine). Devices, keys and installation names must be unique. Do not publish real rows. A verified device token and proof must match the row, audience, issuer, tenant, and current membership owner. The resulting identity is the existing installation workflow, never the person. Removing a row and restarting disables that mapping. No new grants are seeded.
+
+- `board:read`: mounted GET for me, openapi.json, actors, threads, tasks, messages and numeric message IDs.
+- Also `board:write`: mounted POST for messages and tasks, plus claim, renew, release, complete and block on numeric Task IDs. `offline_access` grants no operation. Other scopes and routes are not admitted.
+- Board grants remain independently necessary. The local HTTP integration in `apps/babel-board/test/caverna-auth.test.mjs` checks an allowed post, a denied post under the same token, and a read-only token. This does not establish live issuance, a production installation binding or approval to remove Access.
+
+## Brechas y cambio mínimo pendiente en Board
+
+- Mantener la audiencia exacta de Board, la metadata RFC 9728 y el desafío `WWW-Authenticate` ya publicados, y no habilitar clientes nuevos por defecto.
+- Verificar tokens de Caverna para personas y equipos en lugar de tokens de servicio de Cloudflare Access en las rutas de API/MCP. El carril personal Caverna existe opt-in; falta retirar Access como identidad de máquina en el resto.
+- La verificación DPoP con `cnf.jkt`, `htm`, `htu`, `iat`, `jti` y `ath` ya está implementada para tokens atados en el carril personal; falta verificar en producción la emisión, el vínculo aprobado y los grants del equipo antes de activar el carril.
 - Pasar la recepción de la foto de membresía y el canario de avisos v1 a token de Caverna por audiencia, sin depender de Access como identidad de máquina.
 - Mantener los grants y la ACL de Board como autorización del dato; no hay que migrar permisos al token.
 - No reenviar credenciales; cualquier salida a otro servicio o a un MCP de terceros sigue las reglas de su propio destino y el canje RFC 8693 sólo se implementa si aparece un caso real de dos saltos internos.
@@ -68,4 +81,4 @@ El protocolo central y la Task de ejecución #31464 fijan el cambio mínimo pend
 - Decisión local: [ADR-BOARD-001-PROTOCOLO-SERVICIOS-ZERO-TRUST](../03_architecture/ADR-BOARD-001-PROTOCOLO-SERVICIOS-ZERO-TRUST.md).
 - Estado vigente de identidad y configuración: [TECH-BOARD-IDENTIDAD-CONFIGURACION](./TECH-BOARD-IDENTIDAD-CONFIGURACION.md) y [README operativo de Babel Board](../../../apps/babel-board/README.md#runtime-configuration).
 - Evidencia operativa del canario: [TECH-BOARD-AVISOS-V1-CANARIO](./TECH-BOARD-AVISOS-V1-CANARIO.md).
-- Task de Board relacionada: #31464 («Protocolo de servicios Babel · Board», canal `bots/gabriel`, Task #31319).
+- Task de Board relacionada: #31464 («Protocolo de servicios Babel · Board», canal `bots/gabriel`, Task #31319), pin #32224.

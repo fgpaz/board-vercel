@@ -1,6 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose'
 import { markVerified } from '@vercel/board/local-server'
+import { installationSub } from './access.mjs'
+import { deviceBindings, deviceOperation } from './caverna-installations.mjs'
 import { createCavernaBearerVerifier } from './caverna-token.mjs'
 
 const AUTH_SCHEME = /^([A-Za-z]+) ([^\s,]+)$/
@@ -14,6 +16,11 @@ const DPOP_REPLAY_TTL_MS = 2 * DPOP_MAX_IAT_SKEW_SECONDS * 1000
 const DPOP_REPLAY_MAX_ENTRIES = 10_000
 const DPOP_JKT = /^[A-Za-z0-9_-]{43}$/
 const PRIVATE_JWK_MEMBERS = ['d', 'k', 'p', 'q', 'dp', 'dq', 'qi', 'oth']
+
+// The personal lane is a person delegation through caverna-executor. The device
+// client is a separate team/node identity and must never be configured as its
+// person client, even if a future operator tries to alias them.
+export const CAVERNA_DEVICE_CLIENT_ID = 'mi-mcp-dispositivo'
 
 const nonEmpty = (value) => typeof value === 'string' && value.length > 0 && value === value.trim()
 const sha256Base64url = (value) => createHash('sha256').update(value).digest('base64url')
@@ -102,7 +109,7 @@ async function verifyDpopProof({ proof, token, method, url, expectedJkt, nowMs, 
 }
 
 // This catalog is deployment-owned; neither token claims nor a photo can create an alias.
-export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch: fetchImpl, clock = Date.now }) {
+export function cavernaApiAuth({ env, access, custody, teamDomain, people, installations = new Map(), fetch: fetchImpl, clock = Date.now }) {
   const mode = env.BOARD_CAVERNA_API ?? 'off'
   if (!['off', 'on'].includes(mode)) throw new TypeError('BOARD_CAVERNA_API is off or on')
   if (mode === 'off') return async (request) => request.headers.has('authorization') ? null : access(request)
@@ -118,12 +125,16 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
     names.add(name)
   }
   if (!bindings.size) throw new TypeError('BOARD_CAVERNA_PERSON_BINDINGS is required')
-  const verifier = createCavernaBearerVerifier({
+  if (env.BOARD_CAVERNA_API_CLIENT_ID === CAVERNA_DEVICE_CLIENT_ID)
+    throw new TypeError('BOARD_CAVERNA_API_CLIENT_ID must name the person client, not mi-mcp-dispositivo')
+  const devices = deviceBindings(env.BOARD_CAVERNA_DEVICE_BINDINGS, installations)
+  const config = {
     issuer: env.BOARD_CAVERNA_API_ISSUER, jwksUri: env.BOARD_CAVERNA_API_JWKS_URI,
     audience: env.BOARD_CAVERNA_API_AUDIENCE, tenant: env.BOARD_CAVERNA_API_TENANT,
-    clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'user',
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), clock,
-  })
+  }
+  const verifier = createCavernaBearerVerifier({ ...config, clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'user' })
+  const deviceVerifier = devices.size && createCavernaBearerVerifier({ ...config, clientId: CAVERNA_DEVICE_CLIENT_ID })
   const replay = new Map()
   return async (request) => {
     const headers = request?.headers
@@ -141,10 +152,13 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
       verifiedHeaders = new Headers(headers)
       verifiedHeaders.set('authorization', `Bearer ${token}`)
     }
-    const verified = await verifier.check(verifiedHeaders)
-    if (!verified.identity) return null
+    // Unverified client_id selects one verifier only. The verifier independently checks it.
     let payload
     try { payload = decodeJwt(token) } catch { return null }
+    const isDevice = payload.client_id === CAVERNA_DEVICE_CLIENT_ID
+    if (isDevice && (!deviceVerifier || scheme !== 'dpop')) return null
+    const verified = await (isDevice ? deviceVerifier : verifier).check(verifiedHeaders)
+    if (!verified.identity) return null
     const cnf = cnfOf(payload)
     if (scheme === 'bearer') {
       // A token bound to a key (cnf.jkt) is never accepted as a bearer token.
@@ -167,6 +181,17 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, fetch
     const name = bindings.get(binding.access.sub)
     const person = people.get(name)
     if (!person) return null
+    if (isDevice) {
+      const entry = devices.get(identity.device)
+      if (!entry || entry.subject !== identity.sub || entry.jkt !== cnf.jkt || entry.node.person !== name
+        || !deviceOperation(request.method, targetUri(request.url), payload.scope, identity.audience)) return null
+      const sub = installationSub(name, entry.node.machine)
+      return markVerified({
+        id: `oidc:${new URL(issuer).host.toLowerCase()}:${sub}`,
+        kind: 'workflow', handle: entry.node.name, expiresAt: identity.expiresAt,
+        facts: { issuer: 'oidc', iss: issuer, claims: { sub, email: person.email, person: name }, cavernaBearer: true },
+      })
+    }
     return markVerified({
       id: `oidc:${new URL(issuer).host.toLowerCase()}:${encodeURIComponent(name)}`,
       kind: 'person', handle: name, expiresAt: identity.expiresAt,

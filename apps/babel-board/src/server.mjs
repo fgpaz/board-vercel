@@ -52,12 +52,13 @@ const membership = membershipMode === 'on' ? membershipRoute({
   epoch: process.env.BOARD_MEMBERSHIP_EPOCH, teamDomain, audience: process.env.BOARD_MEMBERSHIP_ACCESS_AUD,
   humanAudience: audience, clientId: process.env.BOARD_MEMBERSHIP_ACCESS_CLIENT_ID,
 }) : null
-const authenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people })
+const authenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations })
 const protectedBoard = (process.env.BOARD_CAVERNA_API ?? 'off') === 'on'
   ? protectedResource({
     origin: boardUrl.origin,
     issuer: process.env.BOARD_CAVERNA_API_ISSUER,
-    scopes: ['user'],
+    scopes: JSON.parse(process.env.BOARD_CAVERNA_DEVICE_BINDINGS ?? '[]').length
+      ? ['user', 'board:read', 'board:write'] : ['user'],
   })
   : null
 const unauthorizedHeaders = () => ({

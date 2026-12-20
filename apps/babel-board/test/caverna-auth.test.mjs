@@ -8,7 +8,13 @@ const issuer = 'https://identidad.contedi.com'
 const audience = 'https://board.contedi.com/api/board'
 const target = 'https://board.contedi.com/api/board/tasks'
 const requestUrl = `${target}?limit=5`
-const now = 1_800_000_000
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { board } from '@vercel/board/local-server'
+import { local } from '@vercel/board/backend-local'
+
+const now = Math.floor(Date.now() / 1000)
 
 const tokenKeys = await generateKeyPair('RS256')
 const tokenJwk = { ...(await exportJWK(tokenKeys.publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' }
@@ -28,7 +34,7 @@ const fetchJwks = async (url, init) => {
 
 const fallback = { id: 'fallback', kind: 'person', handle: 'access' }
 
-function fixture({ nowMs = now * 1000 } = {}) {
+function fixture({ nowMs = now * 1000, env = {}, current = () => true } = {}) {
   const auth = cavernaApiAuth({
     env: {
       BOARD_CAVERNA_API: 'on',
@@ -38,14 +44,16 @@ function fixture({ nowMs = now * 1000 } = {}) {
       BOARD_CAVERNA_API_TENANT: 'ten_x',
       BOARD_CAVERNA_API_CLIENT_ID: 'caverna-executor',
       BOARD_CAVERNA_PERSON_BINDINGS: 'u_access_1=alice',
+      ...env,
     },
     access: async () => fallback,
     custody: {
-      resolveCavernaSubject: ({ tenant, subject }) => subject === 'u_1' && tenant === 'ten_x'
+      resolveCavernaSubject: ({ tenant, subject }) => current() && subject === 'u_1' && tenant === 'ten_x'
         ? { access: { iss: issuer, sub: 'u_access_1' } }
         : null,
     },
     teamDomain: issuer,
+    installations: new Map([['example', { name: 'alice@node', person: 'alice', machine: 'node' }]]),
     people: new Map([['alice', { name: 'alice', email: 'alice@example.com', admin: false }]]),
     fetch: fetchJwks,
     clock: () => nowMs,
@@ -53,8 +61,8 @@ function fixture({ nowMs = now * 1000 } = {}) {
   return { auth }
 }
 
-async function accessToken({ cnf, sub = 'u_1', jti = 'j_1' } = {}) {
-  const payload = { sub, jti, tenant: 'ten_x', client_id: 'caverna-executor', scope: 'user', device: 'tesla' }
+async function accessToken({ cnf, sub = 'u_1', jti = 'j_1', clientId = 'caverna-executor', scope = 'user', device = 'tesla' } = {}) {
+  const payload = { sub, jti, tenant: 'ten_x', client_id: clientId, scope, device }
   if (cnf !== undefined) payload.cnf = cnf
   return new SignJWT(payload)
     .setProtectedHeader({ alg: 'RS256', typ: 'at+jwt', kid: 'k1' })
@@ -192,4 +200,71 @@ test('malformed or missing cnf.jkt is rejected', async () => {
     assert.equal(await auth(request(token, null, { scheme: 'Bearer' })), null)
     assert.equal(await auth(request(token, await dpopProof(token))), null)
   }
+})
+
+test('mi-mcp-dispositivo DPoP tokens are not admitted through the person client lane', async () => {
+  const { auth } = fixture()
+
+  const deviceToken = await accessToken({
+    cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo',
+    scope: 'board:read board:write offline_access', device: 'node_1',
+  })
+  assert.equal(await auth(request(deviceToken, await dpopProof(deviceToken))), null)
+
+  // Even a user-scoped token from the device client must not become a person identity.
+  const userScoped = await accessToken({ cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo', scope: 'user' })
+  assert.equal(await auth(request(userScoped, await dpopProof(userScoped))), null)
+  assert.equal(await auth(request(userScoped, null, { scheme: 'Bearer' })), null)
+})
+
+test('bound device reaches the mounted Board as a workflow, limited by scopes and local grants', async t => {
+  const row = { subject: 'u_1', device: 'node_1', installation: 'alice@node', jkt: esJkt }
+  let fresh = true
+  const configured = (...rows) => fixture({ current: () => fresh, env: { BOARD_CAVERNA_DEVICE_BINDINGS: JSON.stringify(rows) } }).auth
+  const auth = configured(row)
+  const dir = await mkdtemp(join(tmpdir(), 'board-device-'))
+  const backend = local({ dir })
+  const app = board({ backend, authenticate: auth, url: new URL(audience).origin })
+  t.after(async () => { await backend.close(); await rm(dir, { recursive: true, force: true }) })
+  const claims = { cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo', scope: 'board:read board:write', device: 'node_1' }
+  const token = await accessToken(claims)
+  const identity = await auth(request(token, await dpopProof(token)))
+  assert.equal(identity?.kind, 'workflow')
+  assert.equal(identity.handle, row.installation)
+  assert.equal(identity.facts.claims.sub, 'installation:alice:node')
+  const send = async (credential, method, channel) => {
+    const htu = audience + '/messages'
+    const proof = await dpopProof(credential, { htm: method, htu })
+    const writing = method === 'POST'
+    const req = request(credential, proof, { method, url: htu + (writing ? '' : '?channel=' + channel) })
+    req.headers.set('content-type', 'application/json')
+    return app.fetch(writing ? new Request(req, { body: JSON.stringify({ channel, text: 'fixture' }) }) : req)
+  }
+  await app.createGrants([{ principals: [{ kind: 'oidc', issuer, claims: { sub: identity.facts.claims.sub } }],
+    can: { 'fixture/': ['read', 'post'], 'readonly/': ['read'] } }])
+  assert.equal((await send(token, 'POST', 'fixture')).status, 201)
+  assert.equal((await send(token, 'POST', 'readonly')).status, 403)
+  const read = await accessToken({ ...claims, scope: 'board:read' })
+  assert.equal((await send(read, 'GET', 'fixture')).status, 200)
+  assert.equal((await send(read, 'POST', 'fixture')).status, 401)
+  assert.equal(await auth(request(token, null)), null)
+  assert.equal(await auth(request(token, null, { scheme: 'Bearer' })), null)
+  for (const override of [{ device: 'unknown' }, { sub: 'unknown' }, { scope: 'user' }]) {
+    const other = await accessToken({ ...claims, ...override })
+    assert.equal(await auth(request(other, await dpopProof(other))), null)
+  }
+  for (const override of [{ jkt: edJkt }, { subject: 'other' }]) {
+    assert.equal(await configured({ ...row, ...override })(request(token, await dpopProof(token))), null)
+  }
+  fresh = false
+  assert.equal(await auth(request(token, await dpopProof(token))), null)
+  assert.throws(() => configured(row, row), /ambiguous/)
+  assert.throws(() => configured({ ...row, installation: 'missing' }), /invalid/)
+})
+
+test('configuring mi-mcp-dispositivo as the person client refuses startup', () => {
+  assert.throws(
+    () => fixture({ env: { BOARD_CAVERNA_API_CLIENT_ID: 'mi-mcp-dispositivo' } }),
+    /BOARD_CAVERNA_API_CLIENT_ID must name the person client, not mi-mcp-dispositivo/,
+  )
 })

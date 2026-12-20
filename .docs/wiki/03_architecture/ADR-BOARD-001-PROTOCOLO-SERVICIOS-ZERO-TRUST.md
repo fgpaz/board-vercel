@@ -30,8 +30,8 @@ La decisión es documental en esta entrega: no cambia código funcional, no migr
 ## Consecuencias
 
 - Las rutas de API y MCP de Board dejarán de aceptar tokens de servicio de Cloudflare Access como identidad de programas y equipos; las personas conservan Access para login y consolas.
-- Board debe unificar su audiencia exacta (hoy el resumen de la Task #31464 registra `https://board.contedi.com` en el compose frente a `https://board.contedi.com/api/board` en el contrato OpenAPI), publicar metadata RFC 9728 y `WWW-Authenticate`, validar `≤ 299 s` y exigir DPoP.
-- La foto de membresía y los avisos v1 deben autenticarse con token de Caverna por audiencia; el verificador vigente de Board todavía acepta `Bearer` sin DPoP y su tope de vigencia es 300 s.
+- Board unificó su audiencia exacta en `https://board.contedi.com/api/board`, publica metadata RFC 9728 y `WWW-Authenticate`, y valida `≤ 299 s` y DPoP para tokens con `cnf.jkt`. El carril personal opt-in mantiene `caverna-executor`; el cliente de dispositivo `mi-mcp-dispositivo` sólo se admite como instalación con vínculo explícito, prueba DPoP y membresía vigente; permanece deshabilitado por defecto (matriz en [TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST](../07_technical/TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md#compatibilidad-de-clientes-caverna-executor-y-mi-mcp-dispositivo)).
+- La foto de membresía y los avisos v1 todavía se autentican con Access y bearer Caverna sin DPoP; deben pasar a token de Caverna por audiencia.
 - Ningún servicio de Board puede reenviar el token recibido; si necesita otro destino, pide un token nuevo con su identidad o la de la persona según el caso.
 - Los grants de Board no se mueven al token ni cambian por esta decisión; la autorización del dato sigue siendo local.
 - Cualquier cambio de código o prueba para cerrar estas brechas requiere su propia Task de ejecución y verificación; esta decisión no acredita cumplimiento ni aceptación.

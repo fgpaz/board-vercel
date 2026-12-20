@@ -14,6 +14,12 @@ links:
       role: behavior
     - path: apps/babel-board/src/server.mjs
       role: behavior
+    - path: apps/babel-board/src/caverna-token.mjs
+      role: behavior
+    - path: apps/babel-board/src/caverna-auth.mjs
+      role: behavior
+    - path: apps/babel-board/src/protected-resource.mjs
+      role: behavior
     - path: packages/board/src/server/trust.ts
       role: behavior
     - path: packages/board/src/server/a2.ts
@@ -31,7 +37,7 @@ El objetivo normativo para comunicar y autenticar personas, equipos y servicios 
 
 El canal tenant `config` no es el registro privado de las personas ni de las instalaciones: la lectura que sus grants dan y el alcance del aviso de cambios sensibles están declarados en el README, junto con la instrucción operativa. Lo que esta página fija es que ese canal no se usa como fuente de identidades.
 
-Caverna aporta una foto de membresía autenticada por una audiencia Access exclusiva de publicación. La API personal opt-in exige un bearer Caverna con audiencia Board y alcance `user`, una foto vigente y un vínculo de despliegue con el principal Access de una persona conocida. El rol de la foto no concede permisos; las rutas usan la ACL normal de Board. Si se suministra `Authorization`, un bearer inválido no recurre a Access; sin esa cabecera se conserva Access para personas e instalaciones. El canario de avisos no forma parte de esta activación.
+Caverna aporta una foto de membresía autenticada por una audiencia Access exclusiva de publicación. La API personal opt-in exige un token Caverna con audiencia Board, alcance `user` y el cliente configurado `caverna-executor`; si el token está atado con `cnf.jkt`, exige `Authorization: DPoP` y una prueba DPoP válida, mientras un bearer sin `cnf` sigue aceptado como transición. Además exige una foto vigente y un vínculo de despliegue con el principal Access de una persona conocida. El rol de la foto no concede permisos; las rutas usan la ACL normal de Board. Si se suministra `Authorization`, un token inválido no recurre a Access; sin esa cabecera se conserva Access para personas e instalaciones. El cliente de dispositivo `mi-mcp-dispositivo` no se admite por este carril ni se configura como cliente personal; la matriz de compatibilidad y los datos faltantes están en [TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST](./TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md#compatibilidad-de-clientes-caverna-executor-y-mi-mcp-dispositivo). El canario de avisos no forma parte de esta activación.
 
 Los canales de compartir que crea `POST /babel/share` viven en el subespacio reservado `shared/v2/`: el identificador es determinista sobre el conjunto ordenado de personas. La exclusividad no depende de la ruta: una política local opt-in (`grantPolicy`) corre en la frontera autoritativa de mutación de grants de Board, antes del append condicional, y sólo acepta en ese subespacio el grant exacto de un conjunto de personas, con los permisos del share. Cualquier otra escritura ordinaria que otorgue acceso allí falla antes del commit, aunque sea concurrente; esa frontera cubre también al reconciliador de seeds y a cualquier ruta con autoridad propia. La evaluación usa las primitivas de acceso de Board sobre todo el subárbol reservado y sus reglas específicas; al reutilizar un grant existente vuelve a comprobar la exclusividad frente a los grants actuales. El contrato del canal y su alcance están en el README operativo enlazado; no se duplican aquí.
 

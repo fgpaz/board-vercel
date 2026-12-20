@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { createCavernaBearerVerifier } from '../src/caverna-token.mjs'
@@ -20,8 +21,8 @@ async function fixture() {
     issuer, jwksUri: `${issuer}/jwks`, audience, tenant: 'ten_x', clientId: 'caverna-executor',
     exactScope: 'user', fetch, clock: () => now * 1000,
   })
-  const token = async ({ ttl = 299, aud = audience, scope = 'user', device = 'tesla' } = {}) => {
-    const payload = { sub: 'u_1', jti: 'j_1', tenant: 'ten_x', client_id: 'caverna-executor', scope }
+  const token = async ({ ttl = 299, aud = audience, scope = 'user', device = 'tesla', clientId = 'caverna-executor' } = {}) => {
+    const payload = { sub: 'u_1', jti: 'j_1', tenant: 'ten_x', client_id: clientId, scope }
     if (device !== undefined) payload.device = device
     const jwt = new SignJWT(payload)
       .setProtectedHeader({ alg: 'RS256', typ: 'at+jwt', kid: 'k1' })
@@ -55,4 +56,19 @@ test('protected resource metadata names the Board API resource and issuer', () =
     bearer_methods_supported: ['header'],
   })
   assert.equal(doc.challenge, `Bearer resource_metadata="https://board.contedi.com/.well-known/oauth-protected-resource/api/board", scope="user"`)
+})
+
+test('Caverna bearer refuses mi-mcp-dispositivo app-scoped tokens on the person client profile', async () => {
+  const { headers, token, verifier } = await fixture()
+  const appScoped = await token({ clientId: 'mi-mcp-dispositivo', scope: 'board:read board:write offline_access', device: 'node_1' })
+  assert.deepEqual(await verifier.check(headers(appScoped)), { identity: null, code: 'client_id' })
+  const userScoped = await token({ clientId: 'mi-mcp-dispositivo', scope: 'user' })
+  assert.deepEqual(await verifier.check(headers(userScoped)), { identity: null, code: 'client_id' })
+})
+
+test('compose keeps caverna-executor as the only default Caverna client and unifies Board audience', () => {
+  const compose = readFileSync(new URL('../compose.yaml', import.meta.url), 'utf8')
+  assert.match(compose, /^\s+BOARD_CAVERNA_API_CLIENT_ID:\s*caverna-executor\s*$/m)
+  assert.match(compose, /^\s+BOARD_CAVERNA_API_AUDIENCE:\s*https:\/\/board\.contedi\.com\/api\/board\s*$/m)
+  assert.doesNotMatch(compose, /mi-mcp-dispositivo/)
 })
