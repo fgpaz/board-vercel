@@ -142,7 +142,8 @@ export function createCavernaBearerVerifier({
   fetch: fetchImpl = globalThis.fetch, clock = Date.now,
   jwksMaxAgeMs = 300_000, jwksRefreshCooldownMs = 5_000,
 } = {}) {
-  if (exactScope !== undefined && exactScope !== 'user') throw new TypeError('unsupported scope profile')
+  if (exactScope !== undefined && exactScope !== 'user' && exactScope !== 'membership:write')
+    throw new TypeError('unsupported scope profile')
   const { issuer: canonical, origin, prefix } = canonicalIssuer(issuer)
   for (const [name, value] of [['audience', audience], ['tenant', tenant], ['clientId', clientId]]) {
     if (!opaque(value)) throw new TypeError(`${name} must be a non-empty trimmed string`)
@@ -168,7 +169,10 @@ export function createCavernaBearerVerifier({
   }
   const options = {
     issuer: canonical, audience, algorithms: ['RS256'],
-    requiredClaims: ['iss', 'aud', 'sub', 'iat', 'exp', 'jti', 'client_id', 'tenant', ...(exactScope === 'user' ? ['scope'] : ['device'])],
+    requiredClaims: [
+      'iss', 'aud', 'sub', 'iat', 'exp', 'jti', 'client_id', 'tenant',
+      ...(exactScope === 'user' ? ['scope'] : exactScope === 'membership:write' ? ['scope', 'device'] : ['device']),
+    ],
   }
 
   function assertProfile(payload, protectedHeader, now) {
@@ -179,17 +183,21 @@ export function createCavernaBearerVerifier({
     if (payload.tenant !== tenant) throw typed('tenant')
     if (payload.client_id !== clientId) throw typed('client_id')
     if (!opaque(payload.sub) || !opaque(payload.jti)) throw typed('claims')
-    if (exactScope === 'user' ? payload.scope !== 'user' || (payload.device !== undefined && !opaque(payload.device)) : !opaque(payload.device)) throw typed('claims')
+    if (exactScope === 'user') {
+      if (payload.scope !== 'user' || (payload.device !== undefined && !opaque(payload.device))) throw typed('claims')
+    } else if (exactScope === 'membership:write') {
+      if (payload.scope !== 'membership:write' || !opaque(payload.device)) throw typed('claims')
+    } else if (!opaque(payload.device)) throw typed('claims')
     if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp)) throw typed('claims')
     if (payload.exp - payload.iat < 1 || payload.exp - payload.iat > MAX_LIFETIME_SECONDS) throw typed('lifetime')
     if (payload.iat > now) throw typed('not_yet_valid')
   }
 
   async function verifyWith(token, set, now) {
-    const { payload, protectedHeader } = await jwtVerify(token, set, options)
+    const { payload, protectedHeader } = await jwtVerify(token, set, { ...options, currentDate: new Date(now * 1000) })
     assertProfile(payload, protectedHeader, now)
     return {
-      issuer: canonical, tenant, audience, clientId,
+      issuer: canonical, tenant, audience, clientId, scope: payload.scope,
       sub: payload.sub, device: payload.device, jti: payload.jti,
       expiresAt: new Date(payload.exp * 1000),
     }
