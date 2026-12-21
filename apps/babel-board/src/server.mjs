@@ -18,7 +18,7 @@ import { labelPolicy } from './label-policy.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
 import { protectedResource } from './protected-resource.mjs'
-import { MEMBERSHIP_PATH, membershipRoute } from './board-membership-route.mjs'
+import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
 import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
@@ -45,13 +45,10 @@ const backend = local({
   ...(noticesCanary === null ? {} : { canaryNotice: noticesCanary.selector }),
 })
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
-const membershipMode = process.env.BOARD_MEMBERSHIP_PHOTO ?? 'off'
-if (!['off', 'on'].includes(membershipMode)) throw new TypeError('BOARD_MEMBERSHIP_PHOTO is off or on')
-const membership = membershipMode === 'on' ? membershipRoute({
-  dir: dataDir, tenant: process.env.BOARD_MEMBERSHIP_TENANT, project: process.env.BOARD_MEMBERSHIP_PROJECT,
-  epoch: process.env.BOARD_MEMBERSHIP_EPOCH, teamDomain, audience: process.env.BOARD_MEMBERSHIP_ACCESS_AUD,
-  humanAudience: audience, clientId: process.env.BOARD_MEMBERSHIP_ACCESS_CLIENT_ID,
-}) : null
+const membershipPhoto = membershipPhotoConfig(process.env, {
+  dir: dataDir, origin: boardUrl.origin, teamDomain, humanAudience: audience,
+})
+const membership = membershipPhoto === null ? null : membershipRoute(membershipPhoto)
 const authenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations })
 const protectedBoard = (process.env.BOARD_CAVERNA_API ?? 'off') === 'on'
   ? protectedResource({
