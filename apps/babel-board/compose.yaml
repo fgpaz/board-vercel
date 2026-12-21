@@ -26,14 +26,8 @@ services:
       BOARD_MEMBERSHIP_TENANT: ${BOARD_MEMBERSHIP_TENANT:?set the approved membership tenant}
       BOARD_MEMBERSHIP_PROJECT: ${BOARD_MEMBERSHIP_PROJECT:?set the approved membership project}
       BOARD_MEMBERSHIP_EPOCH: ${BOARD_MEMBERSHIP_EPOCH:?set the approved membership epoch}
-      BOARD_MEMBERSHIP_CAVERNA: on
-      BOARD_MEMBERSHIP_CAVERNA_ISSUER: https://identidad.contedi.com
-      BOARD_MEMBERSHIP_CAVERNA_JWKS_URI: https://identidad.contedi.com/jwks
-      BOARD_MEMBERSHIP_CAVERNA_AUDIENCE: https://board.contedi.com/api/v1/board/membership/photo
-      BOARD_MEMBERSHIP_CAVERNA_TENANT: ${BOARD_MEMBERSHIP_TENANT:?set the approved membership tenant}
-      BOARD_MEMBERSHIP_CAVERNA_CLIENT_ID: svc_babel_board_membership
-      BOARD_MEMBERSHIP_CAVERNA_SUB: svc_babel_board_membership
-      BOARD_MEMBERSHIP_CAVERNA_DEVICE: board-membership-prod-1
+      BOARD_MEMBERSHIP_ACCESS_AUD: ${BOARD_MEMBERSHIP_ACCESS_AUD:?set the exclusive photo Access audience}
+      BOARD_MEMBERSHIP_ACCESS_CLIENT_ID: ${BOARD_MEMBERSHIP_ACCESS_CLIENT_ID:?set the public photo publisher client ID}
       BOARD_CAVERNA_API: "on"
       BOARD_CAVERNA_API_ISSUER: https://identidad.contedi.com
       BOARD_CAVERNA_API_JWKS_URI: https://identidad.contedi.com/jwks
