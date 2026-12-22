@@ -64,9 +64,9 @@ The personal verifier accepts its configured client and exact scope `user`. It c
 
 With API and membership enabled, `BOARD_CAVERNA_DEVICE_BINDINGS` is a private deployment JSON array. Each row pins exactly `subject`, `device`, `jkt` (public key thumbprint), and `installation` (existing person@machine). Devices, keys and installation names must be unique. Do not publish real rows. A verified device token and proof must match the row, audience, issuer, tenant, and current membership owner. The resulting identity is the existing installation workflow, never the person. Removing a row and restarting disables that mapping. No new grants are seeded.
 
-- `board:read`: mounted GET for me, openapi.json, actors, threads, tasks, messages and numeric message IDs.
+- `board:read`: mounted GET for me, openapi.json, actors, threads, tasks, messages and numeric message IDs, plus events and channels. Board's own grants still limit both reads to the channels the actor can already read; another channel delivers no events and does not appear in channels.
 - Also `board:write`: mounted POST for messages and tasks, plus claim, renew, release, complete and block on numeric Task IDs. `offline_access` grants no operation. Other scopes and routes are not admitted.
-- Board grants remain independently necessary. The local HTTP integration in `apps/babel-board/test/caverna-auth.test.mjs` checks an allowed post, a denied post under the same token, and a read-only token. This does not establish live issuance, a production installation binding or approval to remove Access.
+- Board grants remain independently necessary. The local HTTP integration in `apps/babel-board/test/caverna-auth.test.mjs` checks an allowed post, a denied post under the same token, a read-only token, and that `events` and `channels` return only readable channels without delivering another channel's data. This does not establish live issuance, a production installation binding or approval to remove Access.
 
 ## Recepción de foto con token de servicio Caverna (opt-in)
 

@@ -34,7 +34,7 @@ const fetchJwks = async (url, init) => {
 
 const fallback = { id: 'fallback', kind: 'person', handle: 'access' }
 
-function fixture({ nowMs = now * 1000, env = {}, current = () => true } = {}) {
+function fixture({ nowMs = now * 1000, env = {}, current = () => true, access = async () => fallback } = {}) {
   const auth = cavernaApiAuth({
     env: {
       BOARD_CAVERNA_API: 'on',
@@ -46,7 +46,7 @@ function fixture({ nowMs = now * 1000, env = {}, current = () => true } = {}) {
       BOARD_CAVERNA_PERSON_BINDINGS: 'u_access_1=alice',
       ...env,
     },
-    access: async () => fallback,
+    access,
     custody: {
       resolveCavernaSubject: ({ tenant, subject }) => current() && subject === 'u_1' && tenant === 'ten_x'
         ? { access: { iss: issuer, sub: 'u_access_1' } }
@@ -260,6 +260,66 @@ test('bound device reaches the mounted Board as a workflow, limited by scopes an
   assert.equal(await auth(request(token, await dpopProof(token))), null)
   assert.throws(() => configured(row, row), /ambiguous/)
   assert.throws(() => configured({ ...row, installation: 'missing' }), /invalid/)
+})
+
+test('bound device reads events and channels only inside its grants and adds no writes', async t => {
+  const row = { subject: 'u_1', device: 'node_1', installation: 'alice@node', jkt: esJkt }
+  const bob = { id: 'local:user:bob', kind: 'person', handle: 'bob' }
+  const auth = fixture({
+    env: { BOARD_CAVERNA_DEVICE_BINDINGS: JSON.stringify([row]) },
+    access: async (incoming) => incoming.headers.has('x-test-bob') ? bob : null,
+  }).auth
+  const dir = await mkdtemp(join(tmpdir(), 'board-device-read-'))
+  const backend = local({ dir })
+  const app = board({ backend, authenticate: auth, url: new URL(audience).origin })
+  t.after(async () => { await backend.close(); await rm(dir, { recursive: true, force: true }) })
+  const claims = { cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo', scope: 'board:read board:write', device: 'node_1' }
+  const token = await accessToken(claims)
+  const identity = await auth(request(token, await dpopProof(token)))
+  assert.equal(identity?.kind, 'workflow')
+  await app.createGrants([
+    { principals: [{ kind: 'oidc', issuer, claims: { sub: identity.facts.claims.sub } }], can: { 'fixture/': ['read', 'post'], 'readonly/': ['read'] } },
+    { principals: [{ kind: 'user', userId: 'bob' }], can: { 'secret/': ['read', 'post'] } },
+  ])
+  const call = async (credential, method, path, { query = '', body } = {}) => {
+    const htu = audience + path
+    const proof = await dpopProof(credential, { htm: method, htu })
+    const req = request(credential, proof, { method, url: htu + (query ? `?${query}` : '') })
+    if (body === undefined) return app.fetch(req)
+    req.headers.set('content-type', 'application/json')
+    return app.fetch(new Request(req, { body: JSON.stringify(body) }))
+  }
+  assert.equal((await call(token, 'POST', '/messages', { body: { channel: 'fixture', text: 'visible fixture words' } })).status, 201)
+  const secret = await app.fetch(new Request(`${new URL(audience).origin}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-bob': '1' },
+    body: JSON.stringify({ channel: 'secret', text: 'SECRET words' }),
+  }))
+  assert.equal(secret.status, 201)
+
+  const channels = await call(token, 'GET', '/channels')
+  assert.equal(channels.status, 200)
+  const paths = (await channels.json()).channels.map((channel) => channel.path)
+  assert.deepEqual(paths, ['fixture'])
+
+  const events = await call(token, 'GET', '/events', { query: 'after=0&wait=0' })
+  assert.equal(events.status, 200)
+  const feed = await events.json()
+  assert.match(JSON.stringify(feed.events), /visible fixture words/)
+  assert.doesNotMatch(JSON.stringify(feed.events), /SECRET words/)
+
+  const filtered = await call(token, 'GET', '/events', { query: 'after=0&wait=0&channel=secret' })
+  assert.equal(filtered.status, 200)
+  assert.deepEqual((await filtered.json()).events, [])
+
+  const writeOnly = await accessToken({ ...claims, scope: 'board:write' })
+  assert.equal((await call(writeOnly, 'GET', '/events', { query: 'after=0&wait=0' })).status, 401)
+  assert.equal((await call(writeOnly, 'GET', '/channels')).status, 401)
+  const direct = async (method, path) => auth(request(token, await dpopProof(token, { htm: method, htu: audience + path }), { method, url: audience + path }))
+  assert.equal(await direct('POST', '/events'), null)
+  assert.equal(await direct('POST', '/channels'), null)
+  assert.notEqual((await call(token, 'POST', '/events', { body: { channel: 'fixture' } })).status, 201)
+  assert.equal((await call(token, 'POST', '/channels', { body: { path: 'new-channel' } })).status, 401)
 })
 
 test('configuring mi-mcp-dispositivo as the person client refuses startup', () => {
