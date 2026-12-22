@@ -27,7 +27,7 @@ export function deviceOperation(method, uri, scope, audience) {
   const scopes = scope.split(' ')
   if (!scopes.includes('board:read') || scopes.some(s => !['board:read', 'board:write', 'offline_access'].includes(s))) return false
   const path = uri.slice(audience.length)
-  if (method === 'GET') return /^\/(?:me|openapi\.json|actors|threads|tasks|messages(?:\/[0-9]+)?)$/.test(path)
+  if (method === 'GET') return /^\/(?:me|openapi\.json|actors|threads|tasks|messages(?:\/[0-9]+)?|events|channels)$/.test(path)
   return method === 'POST' && scopes.includes('board:write')
     && /^\/(?:messages|tasks(?:\/[0-9]+\/(?:claim|renew|release|complete|block))?)$/.test(path)
 }
