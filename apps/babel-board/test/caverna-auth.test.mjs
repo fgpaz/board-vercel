@@ -61,7 +61,7 @@ function fixture({ nowMs = now * 1000, env = {}, current = () => true } = {}) {
   return { auth }
 }
 
-async function accessToken({ cnf, sub = 'u_1', jti = 'j_1', clientId = 'caverna-executor', scope = 'user', device = 'tesla' } = {}) {
+async function accessToken({ cnf, sub = 'u_1', jti = 'j_1', clientId = 'caverna-executor', scope = 'board:write', device = 'tesla' } = {}) {
   const payload = { sub, jti, tenant: 'ten_x', client_id: clientId, scope, device }
   if (cnf !== undefined) payload.cnf = cnf
   return new SignJWT(payload)
@@ -246,13 +246,22 @@ test('bound device reaches the mounted Board as a workflow, limited by scopes an
   assert.equal((await send(token, 'POST', 'readonly')).status, 403)
   const read = await accessToken({ ...claims, scope: 'board:read' })
   assert.equal((await send(read, 'GET', 'fixture')).status, 200)
-  assert.equal((await send(read, 'POST', 'fixture')).status, 401)
+  assert.equal((await send(read, 'POST', 'fixture')).status, 403)
   assert.equal(await auth(request(token, null)), null)
   assert.equal(await auth(request(token, null, { scheme: 'Bearer' })), null)
-  for (const override of [{ device: 'unknown' }, { sub: 'unknown' }, { scope: 'user' }]) {
+  for (const override of [{ device: 'unknown' }, { sub: 'unknown' }]) {
     const other = await accessToken({ ...claims, ...override })
     assert.equal(await auth(request(other, await dpopProof(other))), null)
   }
+  const userOnly = await accessToken({ ...claims, scope: 'user' })
+  await assert.rejects(auth(request(userOnly, await dpopProof(userOnly))), (error) => {
+    assert.equal(error.status, 403)
+    assert.equal(error.code, 'insufficient_scope')
+    return true
+  })
+  const writeOnly = await accessToken({ ...claims, scope: 'board:write' })
+  assert.equal((await send(writeOnly, 'POST', 'fixture')).status, 201)
+  assert.equal((await send(writeOnly, 'GET', 'fixture')).status, 403)
   for (const override of [{ jkt: edJkt }, { subject: 'other' }]) {
     assert.equal(await configured({ ...row, ...override })(request(token, await dpopProof(token))), null)
   }
@@ -260,6 +269,27 @@ test('bound device reaches the mounted Board as a workflow, limited by scopes an
   assert.equal(await auth(request(token, await dpopProof(token))), null)
   assert.throws(() => configured(row, row), /ambiguous/)
   assert.throws(() => configured({ ...row, installation: 'missing' }), /invalid/)
+})
+
+test('person token scope is admitted per operation and missing scope is 403 insufficient_scope', async () => {
+  const { auth } = fixture()
+  const getMe = (token, proof) => request(token, proof, { method: 'GET', url: `${audience}/me` })
+  const postTask = (token, proof) => request(token, proof, { method: 'POST', url: `${audience}/tasks` })
+
+  const bound = { cnf: { jkt: esJkt } }
+  const read = await accessToken({ ...bound, scope: 'board:read' })
+  assert.equal((await auth(getMe(read, await dpopProof(read, { htm: 'GET', htu: `${audience}/me` }))))?.handle, 'alice')
+
+  const user = await accessToken({ ...bound, scope: 'user' })
+  await assert.rejects(auth(getMe(user, await dpopProof(user, { htm: 'GET', htu: `${audience}/me` }))), (error) => error.status === 403 && error.code === 'insufficient_scope')
+
+  const write = await accessToken({ ...bound, scope: 'board:write' })
+  assert.equal((await auth(postTask(write, await dpopProof(write, { htm: 'POST', htu: `${audience}/tasks` }))))?.handle, 'alice')
+  await assert.rejects(auth(getMe(write, await dpopProof(write, { htm: 'GET', htu: `${audience}/me` }))), (error) => error.status === 403 && error.code === 'insufficient_scope')
+  await assert.rejects(auth(postTask(read, await dpopProof(read, { htm: 'POST', htu: `${audience}/tasks` }))), (error) => error.status === 403 && error.code === 'insufficient_scope')
+
+  const events = await accessToken({ ...bound, scope: 'board:read' })
+  await assert.rejects(auth(request(events, await dpopProof(events, { htm: 'GET', htu: `${audience}/events` }), { method: 'GET', url: `${audience}/events` })), (error) => error.status === 403 && error.code === 'insufficient_scope')
 })
 
 test('configuring mi-mcp-dispositivo as the person client refuses startup', () => {

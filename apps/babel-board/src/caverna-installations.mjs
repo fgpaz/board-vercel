@@ -1,3 +1,5 @@
+import { boardOperationScope, parseBoardScopes } from './board-operations.mjs'
+
 // A deployment can bind a verified Caverna device to an existing Board workflow.
 // Neither claims nor a membership photo can create or rename installations.
 export function deviceBindings(raw, installations) {
@@ -21,13 +23,11 @@ export function deviceBindings(raw, installations) {
   return devices
 }
 
-// Scope is a ceiling on the existing ACL. New routes require explicit review.
+// Scope is a ceiling on the existing ACL and the exact nine Board operations are the only routes.
 export function deviceOperation(method, uri, scope, audience) {
-  if (!uri?.startsWith(audience + '/') || typeof scope !== 'string') return false
-  const scopes = scope.split(' ')
-  if (!scopes.includes('board:read') || scopes.some(s => !['board:read', 'board:write', 'offline_access'].includes(s))) return false
-  const path = uri.slice(audience.length)
-  if (method === 'GET') return /^\/(?:me|openapi\.json|actors|threads|tasks|messages(?:\/[0-9]+)?)$/.test(path)
-  return method === 'POST' && scopes.includes('board:write')
-    && /^\/(?:messages|tasks(?:\/[0-9]+\/(?:claim|renew|release|complete|block))?)$/.test(path)
+  if (typeof uri !== 'string' || !uri.startsWith(audience + '/')) return false
+  const scopes = parseBoardScopes(scope)
+  if (!scopes || scopes.includes('user')) return false
+  const required = boardOperationScope(method, uri)
+  return required !== null && scopes.includes(required)
 }
