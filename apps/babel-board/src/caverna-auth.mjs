@@ -1,8 +1,7 @@
 import { decodeJwt } from 'jose'
 import { markVerified } from '@vercel/board/local-server'
-import { installationSub } from './access.mjs'
 import { cnfOf, targetUri, verifyDpopProof } from './caverna-dpop.mjs'
-import { deviceBindings, deviceOperation } from './caverna-installations.mjs'
+import { deviceBindings, deviceOperation, deviceReaderSubject, deviceRequestAllowed } from './caverna-installations.mjs'
 import { createCavernaBearerVerifier } from './caverna-token.mjs'
 
 const AUTH_SCHEME = /^([A-Za-z]+) ([^\s,]+)$/
@@ -14,7 +13,7 @@ const MAX_TOKEN_LENGTH = 8192
 export const CAVERNA_DEVICE_CLIENT_ID = 'mi-mcp-dispositivo'
 
 // This catalog is deployment-owned; neither token claims nor a photo can create an alias.
-export function cavernaApiAuth({ env, access, custody, teamDomain, people, installations = new Map(), fetch: fetchImpl, clock = Date.now }) {
+export function cavernaApiAuth({ env, access, custody, teamDomain, people, installations = new Map(), fetch: fetchImpl, clock = Date.now, allowDevice = false }) {
   const mode = env.BOARD_CAVERNA_API ?? 'off'
   if (!['off', 'on'].includes(mode)) throw new TypeError('BOARD_CAVERNA_API is off or on')
   if (mode === 'off') return async (request) => request.headers.has('authorization') ? null : access(request)
@@ -32,14 +31,14 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
   if (!bindings.size) throw new TypeError('BOARD_CAVERNA_PERSON_BINDINGS is required')
   if (env.BOARD_CAVERNA_API_CLIENT_ID === CAVERNA_DEVICE_CLIENT_ID)
     throw new TypeError('BOARD_CAVERNA_API_CLIENT_ID must name the person client, not mi-mcp-dispositivo')
-  const devices = deviceBindings(env.BOARD_CAVERNA_DEVICE_BINDINGS, installations)
   const config = {
     issuer: env.BOARD_CAVERNA_API_ISSUER, jwksUri: env.BOARD_CAVERNA_API_JWKS_URI,
     audience: env.BOARD_CAVERNA_API_AUDIENCE, tenant: env.BOARD_CAVERNA_API_TENANT,
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), clock,
   }
+  const devices = deviceBindings(env.BOARD_CAVERNA_DEVICE_BINDINGS, installations, config.audience)
   const verifier = createCavernaBearerVerifier({ ...config, clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'user' })
-  const deviceVerifier = devices.size && createCavernaBearerVerifier({ ...config, clientId: CAVERNA_DEVICE_CLIENT_ID })
+  const deviceVerifier = allowDevice && devices.size && createCavernaBearerVerifier({ ...config, clientId: CAVERNA_DEVICE_CLIENT_ID })
   const replay = new Map()
   return async (request) => {
     const headers = request?.headers
@@ -89,12 +88,17 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
     if (isDevice) {
       const entry = devices.get(identity.device)
       if (!entry || entry.subject !== identity.sub || entry.jkt !== cnf.jkt || entry.node.person !== name
-        || !deviceOperation(request.method, targetUri(request.url), payload.scope, identity.audience)) return null
-      const sub = installationSub(name, entry.node.machine)
+        || entry.destination !== identity.audience
+        || !deviceOperation(request.method, targetUri(request.url), payload.scope, identity.audience)
+        || !deviceRequestAllowed(request, entry, identity.audience)) return null
+      const sub = deviceReaderSubject(entry.routeRef)
       return markVerified({
         id: `oidc:${new URL(issuer).host.toLowerCase()}:${sub}`,
-        kind: 'workflow', handle: entry.node.name, expiresAt: identity.expiresAt,
-        facts: { issuer: 'oidc', iss: issuer, claims: { sub, email: person.email, person: name }, cavernaBearer: true },
+        kind: 'workflow', handle: entry.routeRef, expiresAt: identity.expiresAt,
+        facts: {
+          issuer: 'oidc', iss: issuer, claims: { sub }, cavernaBearer: true,
+          deviceReader: { routeRef: entry.routeRef, destination: entry.destination, channel: entry.channel },
+        },
       })
     }
     return markVerified({
