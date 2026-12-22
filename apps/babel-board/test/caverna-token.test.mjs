@@ -45,17 +45,43 @@ test('Caverna bearer requires the exact Board API audience and personal scope', 
   assert.deepEqual(await verifier.check(headers(await token({ scope: 'board:write' }))), { identity: null, code: 'claims' })
 })
 
-test('protected resource metadata names the Board API resource and issuer', () => {
+test('protected resource metadata names the Board API resource, issuer and exact scopes', () => {
   const doc = protectedResource({ origin: 'https://board.contedi.com', issuer })
   assert.equal(doc.resource, audience)
   assert.equal(doc.metadataPath, '/.well-known/oauth-protected-resource/api/board')
   assert.deepEqual(doc.metadata, {
     resource: audience,
     authorization_servers: [issuer],
-    scopes_supported: ['user'],
+    scopes_supported: ['board:read', 'board:write'],
     bearer_methods_supported: ['header'],
   })
-  assert.equal(doc.challenge, `Bearer resource_metadata="https://board.contedi.com/.well-known/oauth-protected-resource/api/board", scope="user"`)
+  assert.equal(doc.challenge, `Bearer resource_metadata="https://board.contedi.com/.well-known/oauth-protected-resource/api/board", scope="board:read"`)
+  assert.equal(doc.challengeFor('board:write'), `Bearer resource_metadata="https://board.contedi.com/.well-known/oauth-protected-resource/api/board", scope="board:write"`)
+  assert.throws(() => doc.challengeFor('user'), /unknown Board resource scope/)
+})
+
+test('Board scope profile keeps user valid for scope refusal and rejects unknown or malformed scopes', async () => {
+  const { privateKey, publicKey } = await generateKeyPair('RS256')
+  const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' }
+  const fetch = async () => Response.json({ keys: [jwk] })
+  const verifier = createCavernaBearerVerifier({
+    issuer, jwksUri: `${issuer}/jwks`, audience, tenant: 'ten_x', clientId: 'caverna-executor',
+    exactScope: 'board', fetch, clock: () => now * 1000,
+  })
+  const headers = async (scope) => {
+    const payload = { sub: 'u_1', jti: 'j_b', tenant: 'ten_x', client_id: 'caverna-executor', scope, device: 'node' }
+    const jwt = await new SignJWT(payload)
+      .setProtectedHeader({ alg: 'RS256', typ: 'at+jwt', kid: 'k1' })
+      .setIssuer(issuer).setAudience(audience).setIssuedAt(now).setExpirationTime(now + 200)
+      .sign(privateKey)
+    return new Headers({ authorization: `Bearer ${await jwt}` })
+  }
+  for (const scope of ['user', 'board:read', 'board:write', 'board:read board:write', 'offline_access board:read']) {
+    assert.equal((await verifier.check(await headers(scope))).identity.scope, scope)
+  }
+  for (const scope of ['', 'board:read board:read', 'board:admin', 'board:read  board:write']) {
+    assert.deepEqual(await verifier.check(await headers(scope)), { identity: null, code: 'claims' })
+  }
 })
 
 test('Caverna bearer refuses mi-mcp-dispositivo app-scoped tokens on the person client profile', async () => {
