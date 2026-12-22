@@ -10,6 +10,8 @@ import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
 import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardPeople } from './access.mjs'
 import { cavernaApiAuth } from './caverna-auth.mjs'
+import { createDeviceReaderGate } from './device-reader.mjs'
+import { startPrivateListener } from './private-listener.mjs'
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
@@ -49,7 +51,20 @@ const membershipPhoto = membershipPhotoConfig(process.env, {
   dir: dataDir, origin: boardUrl.origin, teamDomain, humanAudience: audience,
 })
 const membership = membershipPhoto === null ? null : membershipRoute(membershipPhoto)
-const authenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations })
+const privateMode = process.env.BOARD_PRIVATE_READER ?? 'off'
+if (!['off', 'on'].includes(privateMode)) throw new TypeError('BOARD_PRIVATE_READER is off or on')
+const privateContext = privateMode === 'on' ? new AsyncLocalStorage() : null
+const publicAuthenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: true, allowReaderDevices: false })
+const privateDeviceAuth = privateMode === 'on'
+  ? cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: false, allowReaderDevices: true })
+  : null
+const readerGate = createDeviceReaderGate({ trust: backend.trust })
+const authenticate = readerGate.wrapAuthenticate(async (request) => {
+  const capability = privateContext?.getStore()
+  if (capability && request.credential === capability.credential) return capability.principal
+  if (typeof request.credential === 'string' && request.credential.startsWith('board-private-')) return null
+  return publicAuthenticate(request)
+})
 const protectedBoard = (process.env.BOARD_CAVERNA_API ?? 'off') === 'on'
   ? protectedResource({
     origin: boardUrl.origin,
@@ -92,11 +107,18 @@ const projection = cavernaMode === 'off' ? null : projectProjection({
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
 // The share policy runs at Board's own grant frontier: no ordinary route, the seed reconciler
 // included, can make a `shared/v2/` grant that isn't exactly one share.
+const projectionFinalAccess = projection ? projection.finalAccess : async (_principal, access) => access
+const finalAccess = async (principal, access) => {
+  const narrowed = await projectionFinalAccess(principal, access)
+  const reader = principal.facts?.deviceReader
+  // A reader device is read-only in exactly its fixed channel, whatever else its grants may name.
+  return reader ? narrowed.narrow({ [reader.channel]: ['read'] }) : narrowed
+}
 const app = board({
   backend,
   authenticate,
   url: boardUrl.origin,
-  ...(projection ? { finalAccess: projection.finalAccess } : {}),
+  finalAccess,
   grantPolicy: shareGrantPolicy({ issuer }),
   middleware: [labelPolicy({ readPolicy: async (internal) => {
     const record = await readConfig(internal, 'config', 'board.label-schemas')
@@ -247,6 +269,10 @@ function mountRelative(url) {
 // This boundary receives Node's unconsumed request and the configured public origin before
 // any local handler or URL normalization. It does not authenticate or alter the request.
 async function dispatch(incoming, outgoing, origin) {
+  // Never let a private reader capability reach the native credential cache from public ingress.
+  if (privateContext && incoming.rawHeaders.some((value, index) => index % 2 === 1 && /board-private-/i.test(value))) {
+    outgoing.writeHead(403, { 'cache-control': 'no-store' }); outgoing.end(); return
+  }
   if (incoming.url === MEMBERSHIP_PATH && incoming.method === 'POST') {
     if (membership) return membership.receive(incoming, outgoing)
     outgoing.writeHead(404); outgoing.end(); return
@@ -443,7 +469,7 @@ async function dispatch(incoming, outgoing, origin) {
       ? await inspectorContext.run(request, () => inspect(request))
       : await (async () => {
         const checked = await editBodyGuard(request)
-        return checked instanceof Response ? checked : receipts.gone(checked, await app.fetch(checked), app)
+        return checked instanceof Response ? checked : receipts.gone(checked, await readerGate.fetch(app, checked), app)
       })()
     const responseHeaders = Object.fromEntries(response.headers)
     if (response.status === 401 && protectedBoard && !responseHeaders['www-authenticate'])
@@ -470,6 +496,9 @@ async function dispatch(incoming, outgoing, origin) {
   }
 }
 
+if (privateContext) {
+  await startPrivateListener({ env: process.env, app, gate: readerGate, deviceAuth: privateDeviceAuth, origin: boardUrl.origin, context: privateContext })
+}
 const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) => dispatch(incoming, outgoing, boardUrl.origin))
 server.listen(port, '0.0.0.0')
 
