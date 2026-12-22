@@ -1,10 +1,13 @@
-// A deployment can bind a verified Caverna reader device to an existing Board installation.
-// The binding creates a dedicated workflow principal, never a person and never an installation
-// principal; claims, photos and token fields cannot create or rename installations.
+// A deployment can bind a verified Caverna device to an existing Board installation (four fields)
+// or to a dedicated read-only reader workflow (seven fields). Neither claims nor a membership
+// photo can create or rename installations or create a reader without its explicit binding.
 const ROUTE_REF = /^[a-z0-9][a-z0-9-]{0,63}$/
 const CHANNEL = /^[^/\s*]+(?:\/[^/\s*]+)*$/
+const LEGACY_KEYS = ['subject', 'device', 'jkt', 'installation']
+const READER_KEYS = ['subject', 'device', 'jkt', 'installation', 'routeRef', 'destination', 'channel']
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const q = (value) => typeof value === 'string' && value.length > 0 && value === value.trim()
+const exactShape = (row, keys) => plain(row) && Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row, key))
 
 export function validBoardChannel(value) {
   return q(value) && CHANNEL.test(value) && !value.split('/').some(part => part === '.' || part === '..')
@@ -19,33 +22,54 @@ export function deviceBindings(raw, installations, audience) {
   let rows
   try { rows = JSON.parse(raw ?? '[]') } catch { throw new TypeError('invalid device bindings') }
   if (!Array.isArray(rows)) throw new TypeError('invalid device bindings')
-  if (!q(audience) || !audience.startsWith('https://') || audience.endsWith('/')) throw new TypeError('invalid board audience')
   const devices = new Map()
   const keys = new Set()
   const names = new Set()
   const routes = new Set()
   for (const row of rows) {
-    if (!plain(row) || Object.keys(row).length !== 7) throw new TypeError('invalid or ambiguous device binding')
-    const { subject, device, jkt, installation, routeRef, destination, channel } = row
+    const legacy = exactShape(row, LEGACY_KEYS)
+    const reader = exactShape(row, READER_KEYS)
+    if (!legacy && !reader) throw new TypeError('invalid or ambiguous device binding')
+    const { subject, device, jkt, installation } = row
     const node = [...installations.values()].find(entry => entry.name === installation)
-    if (!node || ![subject, device, jkt, installation, routeRef, destination, channel].every(q)
+    if (!node || ![subject, device, jkt, installation].every(q)
       || !/^[A-Za-z0-9_-]{43}$/.test(jkt)
-      || !ROUTE_REF.test(routeRef)
-      || destination !== audience
-      || !validBoardChannel(channel)
-      || devices.has(device) || keys.has(jkt) || names.has(installation) || routes.has(routeRef))
+      || devices.has(device) || keys.has(jkt) || names.has(installation))
       throw new TypeError('invalid or ambiguous device binding')
-    devices.set(device, { subject, jkt, node, routeRef, destination, channel })
+    const entry = legacy ? { kind: 'installation', subject, jkt, node } : null
+    if (reader) {
+      const { routeRef, destination, channel } = row
+      if (!q(audience) || !audience.startsWith('https://') || audience.endsWith('/')
+        || ![routeRef, destination, channel].every(q)
+        || !ROUTE_REF.test(routeRef)
+        || destination !== audience
+        || !validBoardChannel(channel)
+        || routes.has(routeRef)) throw new TypeError('invalid or ambiguous device binding')
+      routes.add(routeRef)
+      devices.set(device, { kind: 'reader', subject, jkt, node, routeRef, destination, channel })
+    } else {
+      devices.set(device, entry)
+    }
     keys.add(jkt)
     names.add(installation)
-    routes.add(routeRef)
   }
   return devices
 }
 
-// Scope is a ceiling on the existing ACL. Reader tokens are read-only and may only reach
-// the five snapshots/event operations the private reader contract requires.
+// Existing installation-device lane (PR 60/67), preserved as the zero-trust path for bots.
+// Scope is a ceiling on the existing ACL. New routes require explicit review.
 export function deviceOperation(method, uri, scope, audience) {
+  if (!uri?.startsWith(audience + '/') || typeof scope !== 'string') return false
+  const scopes = scope.split(' ')
+  if (!scopes.includes('board:read') || scopes.some(s => !['board:read', 'board:write', 'offline_access'].includes(s))) return false
+  const path = uri.slice(audience.length)
+  if (method === 'GET') return /^\/(?:me|openapi\.json|actors|threads|tasks|messages(?:\/[0-9]+)?|events|channels)$/.test(path)
+  return method === 'POST' && scopes.includes('board:write')
+    && /^\/(?:messages|tasks(?:\/[0-9]+\/(?:claim|renew|release|complete|block))?)$/.test(path)
+}
+
+// Dedicated reader lane: read-only, fixed channel and only the five required reads.
+export function readerOperation(method, uri, scope, audience) {
   if (!q(uri) || !q(audience) || !uri.startsWith(audience + '/') || typeof scope !== 'string') return false
   const scopes = scope.split(' ')
   if (scopes.length === 0 || !scopes.includes('board:read')

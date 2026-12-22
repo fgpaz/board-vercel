@@ -54,9 +54,9 @@ const membership = membershipPhoto === null ? null : membershipRoute(membershipP
 const privateMode = process.env.BOARD_PRIVATE_READER ?? 'off'
 if (!['off', 'on'].includes(privateMode)) throw new TypeError('BOARD_PRIVATE_READER is off or on')
 const privateContext = privateMode === 'on' ? new AsyncLocalStorage() : null
-const publicAuthenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowDevice: false })
+const publicAuthenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: true, allowReaderDevices: false })
 const privateDeviceAuth = privateMode === 'on'
-  ? cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowDevice: true })
+  ? cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: false, allowReaderDevices: true })
   : null
 const readerGate = createDeviceReaderGate({ trust: backend.trust })
 const authenticate = readerGate.wrapAuthenticate(async (request) => {

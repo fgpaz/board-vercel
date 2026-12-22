@@ -27,6 +27,9 @@ const tokenJwk = { ...(await exportJWK(tokenKeys.publicKey)), kid: 'k1', alg: 'R
 const esKeys = await generateKeyPair('ES256')
 const esPublic = await exportJWK(esKeys.publicKey)
 const esJkt = await calculateJwkThumbprint(esPublic, 'sha256')
+const instKeys = await generateKeyPair('ES256')
+const instPublic = await exportJWK(instKeys.publicKey)
+const instJkt = await calculateJwkThumbprint(instPublic, 'sha256')
 const fetchJwks = async () => Response.json({ keys: [tokenJwk] })
 const deviceRow = { subject: 'u_1', device: 'node_1', jkt: esJkt, installation: 'alice@node', routeRef, destination: audience, channel }
 let tokenSequence = 0
@@ -34,29 +37,36 @@ let proofSequence = 0
 
 const nowSeconds = () => Math.floor(Date.now() / 1000)
 
-async function accessToken({ exp = nowSeconds() + 200, scope = 'board:read', clientId = 'mi-mcp-dispositivo', device = 'node_1', sub = 'u_1' } = {}) {
+async function accessToken({ exp = nowSeconds() + 200, scope = 'board:read', clientId = 'mi-mcp-dispositivo', device = 'node_1', sub = 'u_1', jkt = esJkt } = {}) {
   const issued = nowSeconds()
-  return new SignJWT({ sub, jti: `device_j_${++tokenSequence}`, tenant: 'ten_x', client_id: clientId, scope, device, cnf: { jkt: esJkt } })
+  return new SignJWT({ sub, jti: `device_j_${++tokenSequence}`, tenant: 'ten_x', client_id: clientId, scope, device, cnf: { jkt } })
     .setProtectedHeader({ alg: 'RS256', typ: 'at+jwt', kid: 'k1' })
     .setIssuer(issuer).setAudience(audience).setIssuedAt(issued).setExpirationTime(exp)
     .sign(tokenKeys.privateKey)
 }
 
-async function dpopProof(token, { htm = 'GET', htu, iat = nowSeconds(), jti = `p_${++proofSequence}` } = {}) {
+async function dpopProof(token, { htm = 'GET', htu, iat = nowSeconds(), jti = `p_${++proofSequence}`, privateKey = esKeys.privateKey, publicJwk = esPublic } = {}) {
   return new SignJWT({
     htm, htu, iat, jti,
     ath: createHash('sha256').update(token).digest('base64url'),
-  }).setProtectedHeader({ typ: 'dpop+jwt', alg: 'ES256', jwk: esPublic }).sign(esKeys.privateKey)
+  }).setProtectedHeader({ typ: 'dpop+jwt', alg: 'ES256', jwk: publicJwk }).sign(privateKey)
 }
 
 const writer = { id: 'local:user:bob', kind: 'person', handle: 'bob' }
+
+function request(token, proof, { method = 'GET', url = `${audience}/me` } = {}) {
+  const headers = new Headers()
+  if (token !== null) headers.set('authorization', `DPoP ${token}`)
+  if (proof !== null && proof !== undefined) headers.set('dpop', proof)
+  return new Request(url, { method, headers })
+}
 
 function keepAliveDuring(promise, ms) {
   const keepAlive = setTimeout(() => {}, ms)
   return promise.finally(() => clearTimeout(keepAlive))
 }
 
-function makeAuth({ allowDevice = true, bindings = [deviceRow], access = async (request) => request.headers?.has?.('x-test-bob') ? writer : null } = {}) {
+function makeAuth({ allowInstallationDevices = true, allowReaderDevices = true, bindings = [deviceRow], access = async (request) => request.headers?.has?.('x-test-bob') ? writer : null } = {}) {
   return cavernaApiAuth({
     env: {
       BOARD_CAVERNA_API: 'on',
@@ -74,10 +84,14 @@ function makeAuth({ allowDevice = true, bindings = [deviceRow], access = async (
         ? { access: { iss: issuer, sub: 'u_access_1' } } : null,
     },
     teamDomain: issuer,
-    installations: new Map([['alice@node', { name: 'alice@node', person: 'alice', machine: 'node' }]]),
+    installations: new Map([
+      ['alice@node', { name: 'alice@node', person: 'alice', machine: 'node' }],
+      ['alice@node2', { name: 'alice@node2', person: 'alice', machine: 'node2' }],
+    ]),
     people: new Map([['alice', { name: 'alice', email: 'alice@example.com', admin: false }]]),
     fetch: fetchJwks,
-    allowDevice,
+    allowInstallationDevices,
+    allowReaderDevices,
   })
 }
 
@@ -89,7 +103,7 @@ const finalAccess = async (principal, access) => {
 async function makeReplica(_t, { dir = null } = {}) {
   const dataDir = dir ?? await mkdtemp(join(tmpdir(), 'board-reader-'))
   const backend = local({ dir: dataDir })
-  const auth = makeAuth({ allowDevice: true })
+  const auth = makeAuth({ allowReaderDevices: true })
   const gate = createDeviceReaderGate({ trust: backend.trust })
   const app = board({ backend, authenticate: gate.wrapAuthenticate(auth), url: origin, finalAccess })
   return { dataDir, backend, app, gate, auth }
@@ -273,7 +287,7 @@ test('AC-04 denies writes, another channel or descendant, profile, wrong audienc
   // Public ingress never admits the device client even if the grant and binding exist.
   const publicDir = await mkdtemp(join(tmpdir(), 'board-reader-public-'))
   const publicBackend = local({ dir: publicDir })
-  const publicAuth = makeAuth({ allowDevice: false })
+  const publicAuth = makeAuth({ allowReaderDevices: false })
   const publicGate = createDeviceReaderGate({ trust: publicBackend.trust })
   const publicApp = board({ backend: publicBackend, authenticate: publicGate.wrapAuthenticate(publicAuth), url: origin, finalAccess })
   t.after(async () => { await publicBackend.close(); await rm(publicDir, { recursive: true, force: true }) })
@@ -338,7 +352,7 @@ test('AC-03 denial persists after reopening SQLite with the same reader identity
 
   const reopenedBackend = local({ dir })
   const reopenedGate = createDeviceReaderGate({ trust: reopenedBackend.trust })
-  const reopenedAuth = makeAuth({ allowDevice: true })
+  const reopenedAuth = makeAuth({ allowReaderDevices: true })
   const reopenedApp = board({ backend: reopenedBackend, authenticate: reopenedGate.wrapAuthenticate(reopenedAuth), url: origin, finalAccess })
   t.after(async () => { await reopenedBackend.close() })
   const denied = await readerFetch({ gate: reopenedGate, app: reopenedApp, token, generation: seeded.generation, path: '/me' })
@@ -346,6 +360,50 @@ test('AC-03 denial persists after reopening SQLite with the same reader identity
   assert.equal(denied.headers.get('x-board-grant-generation'), null)
   const deniedBody = await denied.text()
   assert.doesNotMatch(deniedBody, /visible fixture|principal|cursor/)
+})
+
+test('reader and installation device lanes coexist and neither widens the other', async () => {
+  const installationRow = { subject: 'u_1', device: 'inst_1', jkt: instJkt, installation: 'alice@node' }
+  const readerRow = { ...deviceRow, device: 'node_1', installation: 'alice@node2' }
+  const auth = makeAuth({ bindings: [installationRow, readerRow] })
+
+  const installationToken = await accessToken({ device: 'inst_1', jkt: instJkt, scope: 'board:read board:write' })
+  const installationProof = (token, method, path) => dpopProof(token, {
+    htm: method, htu: audience + path, privateKey: instKeys.privateKey, publicJwk: instPublic,
+  })
+  const installationMe = await auth(request(installationToken, await installationProof(installationToken, 'GET', '/me'), { method: 'GET', url: audience + '/me' }))
+  assert.equal(installationMe?.kind, 'workflow')
+  assert.equal(installationMe.handle, 'alice@node')
+  assert.equal(installationMe.facts.claims.sub, 'installation:alice:node')
+  assert.doesNotMatch(installationMe.id, /service-reader/)
+  assert.equal(installationMe.facts.deviceReader, undefined)
+  // Existing installation lane keeps its write ceiling and broader read routes.
+  const installationPost = await auth(request(installationToken, await installationProof(installationToken, 'POST', '/messages'), { method: 'POST', url: audience + '/messages' }))
+  assert.equal(installationPost?.handle, 'alice@node')
+  const installationOpenapi = await auth(request(installationToken, await installationProof(installationToken, 'GET', '/openapi.json'), { method: 'GET', url: audience + '/openapi.json' }))
+  assert.equal(installationOpenapi?.handle, 'alice@node')
+
+  const readerToken = await accessToken({ device: 'node_1', jkt: esJkt, scope: 'board:read' })
+  const readerProof = (token, method, path) => dpopProof(token, { htm: method, htu: audience + path })
+  const readerMe = await auth(request(readerToken, await readerProof(readerToken, 'GET', '/me'), { method: 'GET', url: audience + '/me' }))
+  assert.equal(readerMe?.kind, 'workflow')
+  assert.equal(readerMe.handle, routeRef)
+  assert.equal(readerMe.id, principalId)
+  assert.equal(readerMe.facts.claims.sub, subject)
+  assert.doesNotMatch(readerMe.id, /installation:/)
+  assert.equal(readerMe.facts.claims.email, undefined)
+  assert.equal(readerMe.facts.claims.person, undefined)
+  // Reader cannot write even if an issued token names board:write, and cannot reach installation-only routes.
+  const readerWriteToken = await accessToken({ device: 'node_1', jkt: esJkt, scope: 'board:read board:write' })
+  assert.equal(await auth(request(readerWriteToken, await readerProof(readerWriteToken, 'POST', '/messages'), { method: 'POST', url: audience + '/messages' })), null)
+  assert.equal(await auth(request(readerWriteToken, await readerProof(readerWriteToken, 'GET', '/me'), { method: 'GET', url: audience + '/me' })), null)
+  assert.equal(await auth(request(readerToken, await readerProof(readerToken, 'GET', '/openapi.json'), { method: 'GET', url: audience + '/openapi.json' })), null)
+  assert.equal(await auth(request(readerToken, await readerProof(readerToken, 'GET', '/events?channel=project%2Fsecret'), { method: 'GET', url: audience + '/events?channel=project%2Fsecret' })), null)
+
+  // Public ingress keeps the installation lane but still refuses the dedicated reader lane.
+  const publicAuth = makeAuth({ bindings: [installationRow, readerRow], allowReaderDevices: false })
+  assert.equal((await publicAuth(request(installationToken, await installationProof(installationToken, 'GET', '/me'), { method: 'GET', url: audience + '/me' })))?.handle, 'alice@node')
+  assert.equal(await publicAuth(request(readerToken, await readerProof(readerToken, 'GET', '/me'), { method: 'GET', url: audience + '/me' })), null)
 })
 
 function privateIPv4() {
@@ -389,7 +447,7 @@ test('private listener terminates authenticated mTLS/TLS 1.3 and is off by defau
   t.after(async () => { await backend.close(); await rm(dataDir, { recursive: true, force: true }); await rm(certDir, { recursive: true, force: true }) })
   const certs = await makeCertificates(certDir)
   const context = new AsyncLocalStorage()
-  const deviceAuth = makeAuth({ allowDevice: true })
+  const deviceAuth = makeAuth({ allowInstallationDevices: false, allowReaderDevices: true })
   const gate = createDeviceReaderGate({ trust: backend.trust })
   const internalApp = board({
     backend,
