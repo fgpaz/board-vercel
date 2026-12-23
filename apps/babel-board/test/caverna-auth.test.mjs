@@ -61,7 +61,7 @@ function fixture({ nowMs = now * 1000, env = {}, current = () => true, access = 
   return { auth }
 }
 
-async function accessToken({ cnf, sub = 'u_1', jti = 'j_1', clientId = 'caverna-executor', scope = 'user', device = 'tesla' } = {}) {
+async function accessToken({ cnf, sub = 'u_1', jti = 'j_1', clientId = 'caverna-executor', scope = 'board:write', device = 'tesla' } = {}) {
   const payload = { sub, jti, tenant: 'ten_x', client_id: clientId, scope, device }
   if (cnf !== undefined) payload.cnf = cnf
   return new SignJWT(payload)
@@ -320,6 +320,27 @@ test('bound device reads events and channels only inside its grants and adds no 
   assert.equal(await direct('POST', '/channels'), null)
   assert.notEqual((await call(token, 'POST', '/events', { body: { channel: 'fixture' } })).status, 201)
   assert.equal((await call(token, 'POST', '/channels', { body: { path: 'new-channel' } })).status, 401)
+})
+
+test('person token scope is admitted per operation and missing scope is 403 insufficient_scope', async () => {
+  const { auth } = fixture()
+  const getMe = (token, proof) => request(token, proof, { method: 'GET', url: `${audience}/me` })
+  const postTask = (token, proof) => request(token, proof, { method: 'POST', url: `${audience}/tasks` })
+
+  const bound = { cnf: { jkt: esJkt } }
+  const read = await accessToken({ ...bound, scope: 'board:read' })
+  assert.equal((await auth(getMe(read, await dpopProof(read, { htm: 'GET', htu: `${audience}/me` }))))?.handle, 'alice')
+
+  const user = await accessToken({ ...bound, scope: 'user' })
+  await assert.rejects(auth(getMe(user, await dpopProof(user, { htm: 'GET', htu: `${audience}/me` }))), (error) => error.status === 403 && error.code === 'insufficient_scope')
+
+  const write = await accessToken({ ...bound, scope: 'board:write' })
+  assert.equal((await auth(postTask(write, await dpopProof(write, { htm: 'POST', htu: `${audience}/tasks` }))))?.handle, 'alice')
+  await assert.rejects(auth(getMe(write, await dpopProof(write, { htm: 'GET', htu: `${audience}/me` }))), (error) => error.status === 403 && error.code === 'insufficient_scope')
+  await assert.rejects(auth(postTask(read, await dpopProof(read, { htm: 'POST', htu: `${audience}/tasks` }))), (error) => error.status === 403 && error.code === 'insufficient_scope')
+
+  const events = await accessToken({ ...bound, scope: 'board:read' })
+  await assert.rejects(auth(request(events, await dpopProof(events, { htm: 'GET', htu: `${audience}/events` }), { method: 'GET', url: `${audience}/events` })), (error) => error.status === 403 && error.code === 'insufficient_scope')
 })
 
 test('configuring mi-mcp-dispositivo as the person client refuses startup', () => {
