@@ -4,7 +4,11 @@ Corte estático: commit base `7a9d92c54c4a1c9c23015f9be6d61f29c03e1f93`. Fuente 
 
 **Admitida** significa que el clasificador asigna el alcance mostrado, no que una petición vaya a prosperar: autenticación, identidad, permisos Board, validación y disponibilidad siguen aplicando. **Falta** significa ausencia observada del receptor, no una decisión de producto de que deba habilitarse. **Excluida** identifica rutas que, además de ausentes, el montaje local documentado no implementa; no atribuye una intención a su ausencia. No se concluye cobertura de otros carriles de identidad o de otros mounts. El método y el path determinan el alcance, no los valores de query; los parámetros admitidos por operación están en la lista fuente.
 
-Resultado: 71 operaciones: 10 admitidas, 59 faltan y 2 excluidas. La referencia para la indisponibilidad local de webhook y wake es [el mapa de uso](TECH-BOARD-MAPA-DE-USO.md). Este inventario no acredita despliegue ni comportamiento HTTP.
+Resultado en ese corte histórico: 71 operaciones: 10 admitidas, 59 faltan y 2 excluidas. La referencia para la indisponibilidad local de webhook y wake es [el mapa de uso](TECH-BOARD-MAPA-DE-USO.md). Este inventario no acredita despliegue ni comportamiento HTTP.
+
+## Ampliación para el primer consumidor
+
+En `mi-mcp` (corte local `86ced6d7`), `internal/codemode/board_http.go`, `boardRoutes` obtiene `/openapi.json` bajo la URL configurada `/api/board` para validar las rutas publicadas; `boardchannels.go` consulta `/me`. Las operaciones `board.read` y `board.post` son genéricas, no una lista fija de rutas usadas. El protocolo de agentes `babel/SKILL.md` identifica, además de mensajes, hilos y tareas ya admitidos, `GET /actors` y `POST /tasks/{id}/{claim,renew,release,complete,block}`. `/api/board/openapi.json` es público en el montaje actual y no atraviesa el clasificador Caverna. Se agregan las seis operaciones protegidas restantes: `actors` con `board:read` y las cinco transiciones con `board:write`. Los permisos y validaciones nativos siguen vigentes. La matriz inferior conserva el corte anterior; no representa el estado posterior a esta ampliación. No se afirma que cubra todas las posibles llamadas genéricas ni otros consumidores.
 
 | Operación | Método y ruta | Estado | Motivo |
 |---|---|---|---|

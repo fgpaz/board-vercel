@@ -243,6 +243,9 @@ globalThis.fetch = (input, init) => {
   const openapi = await request(base, '/openapi.json', { noToken: true })
   assert.equal(openapi.status, 200)
   assert.ok(openapi.json?.paths?.['/me'])
+  const mountedOpenapi = await request(base, '/api/board/openapi.json', { noToken: true })
+  assert.equal(mountedOpenapi.status, 200)
+  assert.ok(mountedOpenapi.json?.paths?.['/me'])
   const events = await request(base, '/api/board/events?after=0&wait=0', { scope: 'board:read' })
   assert.equal(events.status, 403)
   assert.equal(events.json?.error?.code, 'insufficient_scope')
@@ -258,8 +261,8 @@ globalThis.fetch = (input, init) => {
   const messageId = created.json?.message?.id ?? created.json?.id
   assert.ok(messageId)
 
-  assert.equal(BOARD_OPERATIONS.length, 10)
-  assert.equal(new Set(BOARD_OPERATIONS.map((op) => `${op.method} ${op.path}`)).size, 10)
+  assert.equal(BOARD_OPERATIONS.length, 16)
+  assert.equal(new Set(BOARD_OPERATIONS.map((op) => `${op.method} ${op.path}`)).size, 16)
   assert.equal(boardOperationScope('GET', '/api/board/posts/example'), 'board:read')
   const missingPost = await request(base, '/api/board/posts/example', { scope: 'board:read' })
   assert.equal(missingPost.status, 404)
@@ -275,6 +278,7 @@ globalThis.fetch = (input, init) => {
   const operations = [
     { method: 'GET', path: '/api/board/me', scope: 'board:read', success: 200 },
     { method: 'GET', path: '/api/board/channels', scope: 'board:read', success: 200 },
+    { method: 'GET', path: '/api/board/actors', scope: 'board:read', success: 200 },
     { method: 'GET', path: '/api/board/messages?channel=babel', scope: 'board:read', success: 200 },
     { method: 'GET', path: '/api/board/threads?channel=babel', scope: 'board:read', success: 200 },
     { method: 'GET', path: `/api/board/messages/${messageId}`, scope: 'board:read', success: 200 },
@@ -347,5 +351,21 @@ globalThis.fetch = (input, init) => {
 
     matrix.push(row)
   }
+  // Each claim lifecycle endpoint must reject both missing and wrong-scope credentials.
+  // A nonexistent task avoids changing state while proving the request passes the receptor.
+  for (const action of ['claim', 'renew', 'release', 'complete', 'block']) {
+    const path = `/api/board/tasks/999999999/${action}`
+    assert.equal(boardOperationScope('POST', path), 'board:write')
+    const noToken = await request(base, path, { method: 'POST', body: {}, noToken: true })
+    assert.equal(noToken.status, 401, `${action}: ${noToken.text}`)
+    const wrong = await request(base, path, { method: 'POST', body: {}, scope: 'board:read' })
+    assert.equal(wrong.status, 403, `${action}: ${wrong.text}`)
+    assert.equal(wrong.json?.error?.code, 'insufficient_scope')
+    const valid = await request(base, path, { method: 'POST', body: {}, scope: 'board:write' })
+    assert.notEqual(valid.status, 401, `${action}: ${valid.text}`)
+    assert.notEqual(valid.json?.error?.code, 'insufficient_scope', `${action}: ${valid.text}`)
+  }
+  assert.equal(boardOperationScope('POST', '/api/board/tasks/1/cancel'), null)
+  assert.equal(boardOperationScope('POST', '/api/board/tasks/1/claim/extra'), null)
   console.log('RECEIVER_MATRIX ' + JSON.stringify(matrix))
 })
