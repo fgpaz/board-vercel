@@ -1,4 +1,5 @@
 import { createLocalJWKSet, errors, jwtVerify } from 'jose'
+import { parseBoardScopes } from './board-operations.mjs'
 
 // Verificador del token de acceso de Caverna (CT-CAVERNA-14, RFC 9068, perfil del
 // contrato candidato `caverna-oidc-candidate.openapi.json`).
@@ -142,7 +143,7 @@ export function createCavernaBearerVerifier({
   fetch: fetchImpl = globalThis.fetch, clock = Date.now,
   jwksMaxAgeMs = 300_000, jwksRefreshCooldownMs = 5_000,
 } = {}) {
-  if (exactScope !== undefined && exactScope !== 'user' && exactScope !== 'membership:write')
+  if (exactScope !== undefined && !['user', 'membership:write', 'board', 'board-device'].includes(exactScope))
     throw new TypeError('unsupported scope profile')
   const { issuer: canonical, origin, prefix } = canonicalIssuer(issuer)
   for (const [name, value] of [['audience', audience], ['tenant', tenant], ['clientId', clientId]]) {
@@ -171,7 +172,9 @@ export function createCavernaBearerVerifier({
     issuer: canonical, audience, algorithms: ['RS256'],
     requiredClaims: [
       'iss', 'aud', 'sub', 'iat', 'exp', 'jti', 'client_id', 'tenant',
-      ...(exactScope === 'user' ? ['scope'] : exactScope === 'membership:write' ? ['scope', 'device'] : ['device']),
+      ...(exactScope === 'user' ? ['scope']
+        : exactScope === 'membership:write' || exactScope === 'board-device' ? ['scope', 'device']
+          : exactScope === 'board' ? ['scope'] : ['device']),
     ],
   }
 
@@ -187,6 +190,10 @@ export function createCavernaBearerVerifier({
       if (payload.scope !== 'user' || (payload.device !== undefined && !opaque(payload.device))) throw typed('claims')
     } else if (exactScope === 'membership:write') {
       if (payload.scope !== 'membership:write' || !opaque(payload.device)) throw typed('claims')
+    } else if (exactScope === 'board') {
+      if (!parseBoardScopes(payload.scope) || (payload.device !== undefined && !opaque(payload.device))) throw typed('claims')
+    } else if (exactScope === 'board-device') {
+      if (!parseBoardScopes(payload.scope) || !opaque(payload.device)) throw typed('claims')
     } else if (!opaque(payload.device)) throw typed('claims')
     if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp)) throw typed('claims')
     if (payload.exp - payload.iat < 1 || payload.exp - payload.iat > MAX_LIFETIME_SECONDS) throw typed('lifetime')

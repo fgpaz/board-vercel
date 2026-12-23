@@ -20,6 +20,7 @@ import { labelPolicy } from './label-policy.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
 import { protectedResource } from './protected-resource.mjs'
+import { boardOperationScope } from './board-operations.mjs'
 import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
 import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
@@ -69,14 +70,16 @@ const protectedBoard = (process.env.BOARD_CAVERNA_API ?? 'off') === 'on'
   ? protectedResource({
     origin: boardUrl.origin,
     issuer: process.env.BOARD_CAVERNA_API_ISSUER,
-    scopes: JSON.parse(process.env.BOARD_CAVERNA_DEVICE_BINDINGS ?? '[]').length
-      ? ['user', 'board:read', 'board:write'] : ['user'],
   })
   : null
-const unauthorizedHeaders = () => ({
+const challengeFor = (incoming) => {
+  const scope = boardOperationScope(incoming?.method ?? 'GET', incoming?.url ?? '/')
+  return scope === null ? protectedBoard.challenge : protectedBoard.challengeFor(scope)
+}
+const unauthorizedHeaders = (incoming) => ({
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
-  ...(protectedBoard ? { 'www-authenticate': protectedBoard.challenge } : {}),
+  ...(protectedBoard ? { 'www-authenticate': challengeFor(incoming) } : {}),
 })
 // The canary shares the membership photo's read face, never its write; without a current photo to
 // authenticate against, it refuses to be composed at all (complete configuration or fail closed).
@@ -299,6 +302,12 @@ async function dispatch(incoming, outgoing, origin) {
     return
   }
   const wellKnown = (incoming.url ?? '').split('?')[0]
+  // MCP discovery probes need the same resource challenge even though Board does not expose an MCP handler.
+  if (protectedBoard && incoming.method === 'POST' && wellKnown === '/mcp' && !incoming.headers.authorization) {
+    outgoing.writeHead(401, unauthorizedHeaders(incoming))
+    outgoing.end('{"error":"unauthorized"}\n')
+    return
+  }
   if (protectedBoard && incoming.method === 'GET'
     && (wellKnown === '/.well-known/oauth-protected-resource' || wellKnown === protectedBoard.metadataPath)) {
     outgoing.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -312,7 +321,7 @@ async function dispatch(incoming, outgoing, origin) {
     try {
       const identity = await access({ headers })
       if (!identity) {
-        outgoing.writeHead(401, unauthorizedHeaders())
+        outgoing.writeHead(401, unauthorizedHeaders(incoming))
         outgoing.end('{"error":"unauthorized"}\n')
         return
       }
@@ -381,7 +390,7 @@ async function dispatch(incoming, outgoing, origin) {
   if (incoming.method === 'POST' && path === '/babel/share') {
     const reply = (status, body) => {
       outgoing.writeHead(status, status === 401
-        ? unauthorizedHeaders()
+        ? unauthorizedHeaders(incoming)
         : { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(body)}\n`)
     }
@@ -412,7 +421,7 @@ async function dispatch(incoming, outgoing, origin) {
   if (incoming.method === 'GET' && deliveryId) {
     const reply = (status, body) => {
       outgoing.writeHead(status, status === 401
-        ? unauthorizedHeaders()
+        ? unauthorizedHeaders(incoming)
         : { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       outgoing.end(`${JSON.stringify(body)}\n`)
     }
@@ -473,7 +482,7 @@ async function dispatch(incoming, outgoing, origin) {
       })()
     const responseHeaders = Object.fromEntries(response.headers)
     if (response.status === 401 && protectedBoard && !responseHeaders['www-authenticate'])
-      responseHeaders['www-authenticate'] = protectedBoard.challenge
+      responseHeaders['www-authenticate'] = challengeFor(incoming)
     outgoing.writeHead(response.status, responseHeaders)
     if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
     else outgoing.end()

@@ -1,5 +1,6 @@
 import { decodeJwt } from 'jose'
-import { markVerified } from '@vercel/board/local-server'
+import { HttpError, markVerified } from '@vercel/board/local-server'
+import { boardOperationScope, parseBoardScopes } from './board-operations.mjs'
 import { installationSub } from './access.mjs'
 import { cnfOf, targetUri, verifyDpopProof } from './caverna-dpop.mjs'
 import { deviceBindings, deviceOperation, deviceReaderSubject, deviceRequestAllowed, readerOperation } from './caverna-installations.mjs'
@@ -38,8 +39,8 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), clock,
   }
   const devices = deviceBindings(env.BOARD_CAVERNA_DEVICE_BINDINGS, installations, config.audience)
-  const verifier = createCavernaBearerVerifier({ ...config, clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'user' })
-  const deviceVerifier = devices.size && (allowInstallationDevices || allowReaderDevices) && createCavernaBearerVerifier({ ...config, clientId: CAVERNA_DEVICE_CLIENT_ID })
+  const verifier = createCavernaBearerVerifier({ ...config, clientId: env.BOARD_CAVERNA_API_CLIENT_ID, exactScope: 'board' })
+  const deviceVerifier = devices.size && (allowInstallationDevices || allowReaderDevices) && createCavernaBearerVerifier({ ...config, clientId: CAVERNA_DEVICE_CLIENT_ID, exactScope: 'board-device' })
   const replay = new Map()
   return async (request) => {
     const headers = request?.headers
@@ -86,11 +87,14 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
     const name = bindings.get(binding.access.sub)
     const person = people.get(name)
     if (!person) return null
+    const scopes = parseBoardScopes(identity.scope)
+    if (!scopes) return null
     if (isDevice) {
       const entry = devices.get(identity.device)
       if (!entry || entry.subject !== identity.sub || entry.jkt !== cnf.jkt || entry.node.person !== name) return null
       if (entry.kind === 'reader') {
         if (!allowReaderDevices || entry.destination !== identity.audience
+          || !deviceOperation(request.method, targetUri(request.url), payload.scope, identity.audience)
           || !readerOperation(request.method, targetUri(request.url), payload.scope, identity.audience)
           || !deviceRequestAllowed(request, entry, identity.audience)) return null
         const sub = deviceReaderSubject(entry.routeRef)
@@ -112,6 +116,11 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
         facts: { issuer: 'oidc', iss: issuer, claims: { sub, email: person.email, person: name }, cavernaBearer: true },
       })
     }
+    const required = boardOperationScope(request.method, request.url)
+    if (required === null || !scopes.includes(required))
+      throw new HttpError(403, 'insufficient_scope', `this token lacks the required scope: ${required ?? 'route not admitted'}`, {
+        hint: 'Request a Caverna token with the operation scope and the exact Board API resource.',
+      })
     return markVerified({
       id: `oidc:${new URL(issuer).host.toLowerCase()}:${encodeURIComponent(name)}`,
       kind: 'person', handle: name, expiresAt: identity.expiresAt,
