@@ -497,6 +497,23 @@ $canonicalDeliveryCatalog = @(
         )
     }
     @{
+        product = 'tedi-crm'; repository = 'tedi-crm'; identity = 'github.com/fgpaz/tedi-crm'
+        fetch_url = 'git@github.com:fgpaz/tedi-crm.git'; push_url = 'git@github.com:fgpaz/tedi-crm.git'
+        base_ref = 'origin/main'; base_sha = 'fe82c12658bd9c6160f1e6b8a8993f77ca602e4f'
+        contract_sha256 = '37f377b91a4b319ae70c8a041827c1c7854dbc3071d12d4ae11af8d6861fe555'
+        paths = @(
+            '.ae.yaml'
+            '.ae-pre-push-projection.json'
+            '.gitleaks.toml'
+            'infra/git/gitleaks-policy-review.json'
+            'infra/git/Invoke-PrePushGuard.ps1'
+            'infra/git/KernelDeliveryContract.psm1'
+            'ae-pre-push/scripts/GuardV2.psm1'
+            '.docs/auditoria/guard-alta-tedi-crm/session-contract.yaml'
+            '.docs/auditoria/guard-alta-tedi-crm/verification.yaml'
+        )
+    }
+    @{
         product = 'board'; repository = 'board'; identity = 'github.com/fgpaz/board'
         fetch_url = 'git@github.com:fgpaz/board.git'; push_url = 'git@github.com:fgpaz/board.git'
         base_ref = 'origin/main'; base_sha = '8ce5b5f38656f6612fa2a9163b854e850060e0b7'
@@ -573,6 +590,81 @@ $canonicalDeliveryCatalog = @(
             '.docs/auditoria/ae-admision-mi-skills-20261127/session-contract.yaml'
             '.docs/auditoria/ae-admision-mi-skills-20261127/closure-packet.yaml'
             '.docs/auditoria/ae-admision-mi-skills-20261127/legacy-replacement-approval.md'
+        )
+    }
+    @{
+        product = 'babel-observabilidad'; repository = 'babel-observabilidad'; identity = 'github.com/fgpaz/babel-observabilidad'
+        fetch_url = 'git@github.com:fgpaz/babel-observabilidad.git'; push_url = 'git@github.com:fgpaz/babel-observabilidad.git'
+        base_ref = 'origin/main'; base_sha = '172305361ae6476512703721cf91e1859105009b'
+        contract_sha256 = '70abc61c8025e94e761d3279a9dbbf6b1e8fb3266fe636700ecdc7ac6f9a4d84'
+        paths = @(
+            '.ae.yaml'
+            '.docs/ae/repo-policy.yaml'
+            '.docs/auditoria/ae-setup-2026-12-18/verdict.yaml'
+            '.docs/auditoria/ae-setup-2026-12-18/session-contract.yaml'
+            '.gitleaks.toml'
+            'infra/git/gitleaks-policy-review.json'
+            'AGENTS.md'
+            'CLAUDE.md'
+            '.ae-pre-push-projection.json'
+            'infra/git/Invoke-PrePushGuard.ps1'
+            'infra/git/KernelDeliveryContract.psm1'
+            'ae-pre-push/scripts/GuardV2.psm1'
+        )
+    }
+    @{
+        product = 'babel-secrets'; repository = 'babel-secrets'; identity = 'github.com/fgpaz/babel-secrets'
+        fetch_url = 'git@github.com:fgpaz/babel-secrets.git'; push_url = 'git@github.com:fgpaz/babel-secrets.git'
+        base_ref = 'origin/main'; base_sha = '97dd0a9a0f559b7d938aece887b4e72cca367cf2'
+        contract_sha256 = '14ff91e6efff45db509bfd4143187c57f0d060cb39cc7897cb33681ea30fb3ec'
+        paths = @(
+            '.ae.yaml'
+            '.docs/ae/repo-policy.yaml'
+            '.docs/auditoria/ae-setup-2026-12-21/verdict.yaml'
+            '.docs/auditoria/ae-setup-2026-12-21/session-contract.yaml'
+            '.gitleaks.toml'
+            'infra/git/gitleaks-policy-review.json'
+            'AGENTS.md'
+            'CLAUDE.md'
+            '.ae-pre-push-projection.json'
+            'infra/git/Invoke-PrePushGuard.ps1'
+            'infra/git/KernelDeliveryContract.psm1'
+            'ae-pre-push/scripts/GuardV2.psm1'
+        )
+    }
+    @{
+        product = 'wiki-ae'; repository = 'wiki-ae'; identity = 'github.com/fgpaz/wiki-ae'
+        fetch_url = 'git@github.com:fgpaz/wiki-ae.git'; push_url = 'git@github.com:fgpaz/wiki-ae.git'
+        base_ref = 'origin/main'; base_sha = '9272164abce7ac1bb765ca8eb550628e859f0170'
+        contract_sha256 = 'c59e6155accdc73a2ecd11e797137d24d39c6f8e4bb3c9ff662f8ced71faa3d6'
+        paths = @(
+            '.ae.yaml'
+            '.gitignore'
+            '.docs/auditoria/registration/session-contract.yaml'
+            '.docs/auditoria/registration/verdict.yaml'
+            '.gitleaks.toml'
+            'infra/git/gitleaks-policy-review.json'
+            '.ae-pre-push-projection.json'
+            'infra/git/Invoke-PrePushGuard.ps1'
+            'infra/git/KernelDeliveryContract.psm1'
+            'ae-pre-push/scripts/GuardV2.psm1'
+        )
+    }
+    @{
+        product = 'babel'; repository = 'babel'; identity = 'github.com/fgpaz/babel'
+        fetch_url = 'git@github.com:fgpaz/babel.git'; push_url = 'git@github.com:fgpaz/babel.git'
+        base_ref = 'origin/main'; base_sha = 'd4531cb3fd233ba1a1d9204df5d4a4613ab985cb'
+        contract_sha256 = '177d06106a3b10b6a09e07f44cbe9d866f66febaeab6ddd05a8e62b523a12955'
+        paths = @(
+            '.ae.yaml'
+            '.ae-pre-push-projection.json'
+            '.gitleaks.toml'
+            'infra/git/gitleaks-policy-review.json'
+            'infra/git/Invoke-PrePushGuard.ps1'
+            'infra/git/KernelDeliveryContract.psm1'
+            'ae-pre-push/scripts/GuardV2.psm1'
+            '.docs/auditoria/admision-babel-25145/session-contract.yaml'
+            '.docs/auditoria/admision-babel-25145/closure-packet.yaml'
         )
     }
 )
@@ -1341,6 +1433,19 @@ function Test-IssueKeyRule {
     return ($text -eq $Rule.Value)
 }
 
+function Get-ProviderIssueKeyPattern {
+    # El tracker canonico declarado fija el prefijo del ticket cuando el repo no
+    # declaro exactos ni patrones propios. Solo se aceptan los valores canonicos de
+    # tracker.provider (tras trim, sin distinguir mayusculas): un alias o un provider
+    # desconocido no inventa identidad y deja intacto el default del guard.
+    param([string]$Provider)
+    switch (([string]$Provider).Trim().ToLowerInvariant()) {
+        'azure boards' { return '^AB#[0-9]+$' }
+        'linear' { return '^TES-[0-9]+$' }
+    }
+    return ''
+}
+
 function Get-ExpectedIssueKeys {
     # Ticket topology is required only for externally tracked repositories. Local-only
     # kernels deliberately have no synthetic TES/Linear identity to invent.
@@ -1360,8 +1465,12 @@ function Get-ExpectedIssueKeys {
         $declaredAgent = Get-YamlScalarAtAnyPath $policyText @('prepush_guard.issues.agent', 'prepush_guard.agent_issue')
         $parentPattern = Get-YamlScalarAtAnyPath $policyText @('prepush_guard.issues.parent_pattern')
         $agentPattern = Get-YamlScalarAtAnyPath $policyText @('prepush_guard.issues.agent_pattern')
+        $providerPattern = Get-ProviderIssueKeyPattern $provider
         if ($declaredParent) { $parent = $declaredParent }
         if ($declaredAgent) { $agent = $declaredAgent }
+        # Lo declarado siempre gana; el provider solo llena el campo que quedo vacio.
+        if ($providerPattern -and -not $parentPattern -and -not $declaredParent) { $parentPattern = $providerPattern; $parent = '' }
+        if ($providerPattern -and -not $agentPattern -and -not $declaredAgent) { $agentPattern = $providerPattern; $agent = '' }
     }
     $parentRule = New-IssueKeyRule $parent $parentPattern
     $agentRule = New-IssueKeyRule $agent $agentPattern
@@ -1932,14 +2041,32 @@ function Get-ExitCodeName {
 }
 
 function Test-SingleClosurePacketDigest {
-    param([string]$EvidenceText, [string[]]$DiffOutput)
+    param([string]$EvidenceText, [string[]]$DiffOutput, [string]$PacketPath = '')
     if ($EvidenceText -notmatch '(?m)^\s*combined_pass:\s*true' -and $EvidenceText -notmatch 'trace_audit:[\s\S]*combined_pass:\s*true') {
         return @('single closure packet missing trace_audit.combined_pass: true')
     }
-    $digest = $null
-    if ($EvidenceText -match '(?m)diff_digest:\s*([0-9a-f]{64})') { $digest = $Matches[1].ToLowerInvariant() }
-    if (-not $digest) { return @('single closure packet missing verification_basis.diff_digest') }
-    $diffText = ([string](@($DiffOutput) -join "`n"))
+    $digestMatches = @([regex]::Matches($EvidenceText, '(?m)diff_digest:\s*([0-9a-fA-F]{64})'))
+    if ($digestMatches.Count -eq 0) { return @('single closure packet missing verification_basis.diff_digest') }
+    if ($digestMatches.Count -ne 1) { return @('single closure packet diff_digest is ambiguous') }
+    $digest = $digestMatches[0].Groups[1].Value.ToLowerInvariant()
+    $packetPathNormalized = ([string]$PacketPath).Replace('\', '/').TrimStart()
+    if ($packetPathNormalized.StartsWith('./')) { $packetPathNormalized = $packetPathNormalized.Substring(2) }
+    $zeroDigest = '0' * 64
+    $canonicalLines = @()
+    $inPacketSection = $false
+    foreach ($line in @($DiffOutput)) {
+        $textLine = [string]$line
+        if ($textLine -match '^diff --git a/(.+?) b/(.+)$') {
+            $sectionPath = ([string]$Matches[2]).Replace('\', '/').Trim()
+            $inPacketSection = ($packetPathNormalized -ne '' -and $sectionPath -ceq $packetPathNormalized)
+        }
+        if ($inPacketSection) {
+            $textLine = $textLine -replace '(diff_digest:\s*)[0-9a-fA-F]{64}', ('${1}' + $zeroDigest)
+            $textLine = $textLine -replace '^(index )[0-9a-fA-F]+(\.\.)[0-9a-fA-F]+', '${1}0000000${2}0000000'
+        }
+        $canonicalLines += $textLine
+    }
+    $diffText = ([string](@($canonicalLines) -join "`n"))
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($diffText)
@@ -2584,7 +2711,7 @@ foreach ($item in $evidence) {
             foreach ($metadataError in @($metadata.Errors)) { Add-Item $blockers ('traceability evidence invalid (' + $item + '): ' + $metadataError) }
             if ((Test-TextHasTerminalFailure $evidenceText) -or ($head -and -not (Test-TextCitesCommit $evidenceText $acceptedEvidenceCommits))) { Add-Item $blockers ('traceability evidence is not fresh for accepted implementation HEAD: ' + $item) }
             if (-not [string]::IsNullOrWhiteSpace($SingleClosurePacket) -and $item -eq $SingleClosurePacket) {
-                foreach ($digestError in @(Test-SingleClosurePacketDigest $evidenceText $closureDiff)) { Add-Item $blockers ($digestError + ' (' + $item + ')') }
+                foreach ($digestError in @(Test-SingleClosurePacketDigest $evidenceText $closureDiff $SingleClosurePacket)) { Add-Item $blockers ($digestError + ' (' + $item + ')') }
             }
         }
     }

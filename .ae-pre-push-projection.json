@@ -1,15 +1,15 @@
 {
   "schema": "ae-pre-push-guard-projection/v1",
   "source_repository": "fgpaz/claude-skills",
-  "source_commit": "d220154e33ac33b41115b18ba83da16fa88240fa",
-  "source_manifest_sha256": "728ef900451bafdc23152620b5bf6e2813dafad54e50a36e0943f3d04f3ba831",
+  "source_commit": "fea5ca5e5cb92e549c20743d0c1163da3bfe6f46",
+  "source_manifest_sha256": "ff88a4e4d405670cec842f47b6c140c50d8af5df12e3734d44304fbcda8cafe4",
   "artifacts": {
     "engine": {
       "path": "infra/git/Invoke-PrePushGuard.ps1",
-      "sha256": "f84249df843a9f6bdaca6ea00f6f2d2a17625006410e615bf65b4611341254c2",
+      "sha256": "6bef33952577733256e7d56db226817fe75314ce16859bf98197ff40c48216ce",
       "accepted_sha256": [
-        "f84249df843a9f6bdaca6ea00f6f2d2a17625006410e615bf65b4611341254c2",
-        "5057f07e42d122d27c1996d9eb2e139ce8d3bb144ce937235a1c95622512e3fc"
+        "6bef33952577733256e7d56db226817fe75314ce16859bf98197ff40c48216ce",
+        "aad315fa71d02a37f74cc7ba865adad31b3f9fa052237c60d581d4aded3ee534"
       ]
     },
     "guardv2": {
