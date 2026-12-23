@@ -57,6 +57,16 @@ En el backend local, una raíz nueva marcada con la etiqueta `front` es un frent
 
 `GET /threads?project=...` y `?parent=...` comparan el valor exacto de la etiqueta en una raíz marcada con `front`, nunca en una respuesta; ambos filtros pueden combinarse y conservan ACL, paginación y vista compacta. `parent` es el ID de la raíz del frente padre, representado como texto; Board no comprueba su existencia ni alcance, y no concede ni propaga acceso por esa etiqueta. Una consulta solo devuelve hilos que el lector ya puede leer. No hay migración histórica.
 
+## Directorio de proyectos: vigencia de origen
+
+[CT-BABEL-DISTRIBUCION-01](https://github.com/fgpaz/babel/blob/main/.docs/wiki/07_technical/contracts/CT-BABEL-DISTRIBUCION-01.md), Board #42324 y #42282. Esta es la copia de **proyectos**, no el receptor de personas `/api/v1/board/membership/photo`. El módulo `apps/babel-board/src/project-projection.mjs` no abre una ruta ni concede a una instalación los derechos de una persona.
+
+El adaptador de confianza fija `publication: {issuer, audience, epoch}` al abrir la copia de la empresa. Antes de llamar a `apply(body, proof)` debe autenticar al emisor, verificar el permiso del destino y vincular los datos de la prueba al cuerpo. El método **no autentica por sí solo**. `proof` lleva el emisor, la audiencia, `digest` calculado con `digestOf` del directorio y tiempos absolutos `issuedAt` y `validUntil` en milisegundos UTC. La huella incluye la empresa, época y versión. Cada renovación exige versión mayor.
+
+La vigencia termina en el menor de `validUntil` y `issuedAt + leaseMs`, nunca más de 300 s desde la emisión. Un reintento no renueva. Una versión superior ya vencida desplaza a la anterior sin habilitar lecturas. Se rechaza un reloj no entero o una emisión futura. El lector no concede antes de la aplicación ni al vencer. La operación devuelve, después de confirmar la transacción, la versión, huella y caducidad que esa transacción vio. El publicador debe comprobarlas antes de retirar el pendiente.
+
+La base fija el modo y el origen al abrir; cambiar de modo, emisor, destino o época requiere reinicialización autorizada con foto completa. No adoptar una base heredada como autoritativa. La interfaz heredada sin `publication` sólo sirve de control de compatibilidad; no es prueba de vigencia de origen. Antes de activar: comprobar canal autenticado, reloj fiable también tras reinicio, correspondencia de personas, pruebas de baja de extremo a extremo y retorno con la proyección deshabilitada hasta recuperar un estado vigente. No cambia el ingreso en producción.
+
 ## Mapa de componentes
 
 - **Cloudflare Access** — en el estado vigente es el perímetro y afirma la identidad de navegador e instalación; el bearer personal Caverna se verifica por separado y se vincula con la misma persona. El protocolo objetivo limita Access a personas y traslada la identidad de programas y equipos a Caverna.
