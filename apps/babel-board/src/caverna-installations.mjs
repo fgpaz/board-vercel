@@ -1,3 +1,5 @@
+import { boardOperationScope } from './board-operations.mjs'
+
 // A deployment can bind a verified Caverna device to an existing Board installation (four fields)
 // or to a dedicated read-only reader workflow (seven fields). Neither claims nor a membership
 // photo can create or rename installations or create a reader without its explicit binding.
@@ -62,10 +64,10 @@ export function deviceOperation(method, uri, scope, audience) {
   if (!uri?.startsWith(audience + '/') || typeof scope !== 'string') return false
   const scopes = scope.split(' ')
   if (!scopes.includes('board:read') || scopes.some(s => !['board:read', 'board:write', 'offline_access'].includes(s))) return false
+  if (method !== 'GET' && method !== 'POST') return false
   const path = uri.slice(audience.length)
-  if (method === 'GET') return /^\/(?:me|openapi\.json|actors|threads|tasks|messages(?:\/[0-9]+)?|posts\/[^/]+|events|channels)$/.test(path)
-  return method === 'POST' && scopes.includes('board:write')
-    && /^\/(?:messages|tasks(?:\/[0-9]+\/(?:claim|renew|release|complete|block))?)$/.test(path)
+  const required = boardOperationScope(method, `/api/board${path}`, 'installation')
+  return required !== null && scopes.includes(required)
 }
 
 // Dedicated reader lane: read-only, fixed channel and only the five required reads.

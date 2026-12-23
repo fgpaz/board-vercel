@@ -94,6 +94,7 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
       if (!entry || entry.subject !== identity.sub || entry.jkt !== cnf.jkt || entry.node.person !== name) return null
       if (entry.kind === 'reader') {
         if (!allowReaderDevices || entry.destination !== identity.audience
+          || !deviceOperation(request.method, targetUri(request.url), payload.scope, identity.audience)
           || !readerOperation(request.method, targetUri(request.url), payload.scope, identity.audience)
           || !deviceRequestAllowed(request, entry, identity.audience)) return null
         const sub = deviceReaderSubject(entry.routeRef)

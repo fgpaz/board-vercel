@@ -98,12 +98,10 @@ function photoBody(nowMs = Date.now()) {
     epoch: 'epoch_1',
     revision: 1,
     issued_at: new Date(nowMs).toISOString(),
-    people: [{
-      access_iss: ACCESS_ISSUER,
-      access_sub: 'access_sub_1',
-      subject: 'u_1',
-      role: 'owner',
-    }],
+    people: [
+      { access_iss: ACCESS_ISSUER, access_sub: 'access_sub_1', subject: 'u_1', role: 'owner' },
+      { access_iss: ACCESS_ISSUER, access_sub: 'access_sub_2', subject: 'u_2', role: 'member' },
+    ],
   }))
 }
 
@@ -160,7 +158,7 @@ globalThis.fetch = (input, init) => {
       BOARD_DATA_DIR: join(dir, 'data'),
       CLOUDFLARE_ACCESS_TEAM_DOMAIN: ACCESS_ISSUER,
       CLOUDFLARE_ACCESS_AUD: 'human-aud',
-      BOARD_PEOPLE: 'alice=alice@example.com',
+      BOARD_PEOPLE: 'alice=alice@example.com,bob=bob@example.com',
       BOARD_INSTALLATIONS: 'alice@node=client123.access',
       BOARD_MEMBERSHIP_PHOTO: 'on',
       BOARD_MEMBERSHIP_TENANT: TENANT,
@@ -180,7 +178,7 @@ globalThis.fetch = (input, init) => {
       BOARD_CAVERNA_API_AUDIENCE: RESOURCE,
       BOARD_CAVERNA_API_TENANT: TENANT,
       BOARD_CAVERNA_API_CLIENT_ID: 'caverna-executor',
-      BOARD_CAVERNA_PERSON_BINDINGS: 'access_sub_1=alice',
+      BOARD_CAVERNA_PERSON_BINDINGS: 'access_sub_1=alice,access_sub_2=bob',
       TEST_JWKS_REDIRECT: jwks.url,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -261,8 +259,8 @@ globalThis.fetch = (input, init) => {
   const messageId = created.json?.message?.id ?? created.json?.id
   assert.ok(messageId)
 
-  assert.equal(BOARD_OPERATIONS.length, 16)
-  assert.equal(new Set(BOARD_OPERATIONS.map((op) => `${op.method} ${op.path}`)).size, 16)
+  assert.equal(BOARD_OPERATIONS.length, 18)
+  assert.equal(new Set(BOARD_OPERATIONS.map((op) => `${op.method} ${op.path}`)).size, 18)
   assert.equal(boardOperationScope('GET', '/api/board/posts/example'), 'board:read')
   const missingPost = await request(base, '/api/board/posts/example', { scope: 'board:read' })
   assert.equal(missingPost.status, 404)
@@ -351,20 +349,59 @@ globalThis.fetch = (input, init) => {
 
     matrix.push(row)
   }
-  // Each claim lifecycle endpoint must reject both missing and wrong-scope credentials.
-  // A nonexistent task avoids changing state while proving the request passes the receptor.
+  const postTask = async (path, body, options = {}) => request(base, path, { method: 'POST', scope: 'board:write', body, ...options })
+  const makeTask = async (channel) => {
+    const made = await postTask('/api/board/tasks', { channel, text: 'isolated claim fixture' })
+    assert.equal(made.status, 201, made.text)
+    return made.json.task.id
+  }
+  const id = await makeTask('babel')
+  const otherId = await makeTask('babel')
+  const privateId = await makeTask('bots/alice')
+  const path = (task, action) => `/api/board/tasks/${task}/${action}`
   for (const action of ['claim', 'renew', 'release', 'complete', 'block']) {
-    const path = `/api/board/tasks/999999999/${action}`
-    assert.equal(boardOperationScope('POST', path), 'board:write')
-    const noToken = await request(base, path, { method: 'POST', body: {}, noToken: true })
+    const route = path(id, action)
+    assert.equal(boardOperationScope('POST', route), 'board:write')
+    const noToken = await postTask(route, {}, { noToken: true })
     assert.equal(noToken.status, 401, `${action}: ${noToken.text}`)
-    const wrong = await request(base, path, { method: 'POST', body: {}, scope: 'board:read' })
+    const wrong = await postTask(route, {}, { scope: 'board:read' })
     assert.equal(wrong.status, 403, `${action}: ${wrong.text}`)
     assert.equal(wrong.json?.error?.code, 'insufficient_scope')
-    const valid = await request(base, path, { method: 'POST', body: {}, scope: 'board:write' })
-    assert.notEqual(valid.status, 401, `${action}: ${valid.text}`)
-    assert.notEqual(valid.json?.error?.code, 'insufficient_scope', `${action}: ${valid.text}`)
   }
+  const held = await postTask(path(id, 'claim'), { lease: 60 })
+  assert.equal(held.status, 200, held.text)
+  const otherHeld = await postTask(path(otherId, 'claim'), { lease: 60 })
+  assert.equal(otherHeld.status, 200, otherHeld.text)
+  const claim = { epoch: held.json.claim.epoch, token: held.json.claim.token }
+  const otherClaim = { epoch: otherHeld.json.claim.epoch, token: otherHeld.json.claim.token }
+  const bob = { tokenOptions: { sub: 'u_2' } }
+  const busy = await postTask(path(id, 'claim'), { lease: 60 }, bob)
+  assert.equal(busy.status, 409, busy.text)
+  for (const action of ['renew', 'release', 'complete', 'block']) {
+    const extra = action === 'block' ? { reason: 'fixture hold' } : {}
+    const alien = await postTask(path(id, action), { ...otherClaim, ...extra }, bob)
+    assert.equal(alien.status, 409, `${action} other person: ${alien.text}`)
+    const wrongClaim = await postTask(path(id, action), { ...otherClaim, ...extra })
+    assert.equal(wrongClaim.status, 409, `${action} other task claim: ${wrongClaim.text}`)
+    const noChannel = await postTask(path(privateId, action), { ...claim, ...extra }, bob)
+    assert.equal(noChannel.status, 404, `${action} no channel: ${noChannel.text}`)
+  }
+  const noChannelClaim = await postTask(path(privateId, 'claim'), { lease: 60 }, bob)
+  assert.equal(noChannelClaim.status, 404, noChannelClaim.text)
+  // Board's native fence is a bearer capability: another channel member holding the
+  // exact claim proof can renew it. Do not mistake a foreign proof for that case.
+  const borrowed = await postTask(path(id, 'renew'), { ...claim, lease: 60 }, bob)
+  assert.equal(borrowed.status, 200, borrowed.text)
+  const renewed = await postTask(path(id, 'renew'), { ...claim, lease: 60 })
+  assert.equal(renewed.status, 200, renewed.text)
+  const released = await postTask(path(id, 'release'), claim)
+  assert.equal(released.status, 200, released.text)
+  const reclaimed = await postTask(path(id, 'claim'), { lease: 60 })
+  assert.equal(reclaimed.status, 200, reclaimed.text)
+  const completed = await postTask(path(id, 'complete'), { epoch: reclaimed.json.claim.epoch, token: reclaimed.json.claim.token, result: 'done' })
+  assert.equal(completed.status, 200, completed.text)
+  const blocked = await postTask(path(otherId, 'block'), { ...otherClaim, reason: 'fixture hold' })
+  assert.equal(blocked.status, 200, blocked.text)
   assert.equal(boardOperationScope('POST', '/api/board/tasks/1/cancel'), null)
   assert.equal(boardOperationScope('POST', '/api/board/tasks/1/claim/extra'), null)
   console.log('RECEIVER_MATRIX ' + JSON.stringify(matrix))

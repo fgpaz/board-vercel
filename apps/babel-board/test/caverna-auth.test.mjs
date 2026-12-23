@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { cavernaApiAuth } from '../src/caverna-auth.mjs'
+import { deviceOperation } from '../src/caverna-installations.mjs'
 
 const issuer = 'https://identidad.contedi.com'
 const audience = 'https://board.contedi.com/api/board'
@@ -13,6 +14,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { board } from '@vercel/board/local-server'
 import { local } from '@vercel/board/backend-local'
+
+test('installation catalog preserves main routes and the WIP post receipt addition', () => {
+  const read = ['me', 'openapi.json', 'actors', 'threads', 'tasks', 'messages', 'messages/42', 'events', 'channels', 'posts/key']
+  const write = ['messages', 'tasks', ...['claim', 'renew', 'release', 'complete', 'block'].map(a => `tasks/42/${a}`)]
+  for (const path of read) assert.equal(deviceOperation('GET', `${audience}/${path}`, 'board:read', audience), true, path)
+  for (const path of write) {
+    assert.equal(deviceOperation('POST', `${audience}/${path}`, 'board:read board:write', audience), true, path)
+    assert.equal(deviceOperation('POST', `${audience}/${path}`, 'board:read', audience), false, path)
+  }
+  for (const [method, path] of [['POST', 'messages/42/labels'], ['POST', 'tasks/abc/claim'], ['POST', 'tasks/42/cancel'], ['GET', 'messages/abc'], ['GET', 'me/']])
+    assert.equal(deviceOperation(method, `${audience}/${path}`, 'board:read board:write', audience), false, path)
+})
 
 const now = Math.floor(Date.now() / 1000)
 
