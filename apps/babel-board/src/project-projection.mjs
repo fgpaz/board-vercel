@@ -143,7 +143,14 @@ export function personUserId(id) {
  * hook `board()` takes. `clock` and `known` are injected so an isolated harness can move the clock
  * and name the configured people without the server.
  */
-export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now(), known = () => true }) {
+export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now(), known = () => true, publication }) {
+  // The caller owns authentication. This binding is configuration, never taken from the payload.
+  if (publication !== undefined) {
+    if (!isObject(publication) || ![publication.issuer, publication.audience].every(s => typeof s === 'string' && s.trim() !== '') ||
+        typeof publication.epoch !== 'string' || !EPOCH.test(publication.epoch))
+      throw new TypeError('the project publication needs a fixed issuer, audience and epoch')
+    publication = Object.freeze({ issuer: publication.issuer, audience: publication.audience, epoch: publication.epoch })
+  }
   if (typeof dir !== 'string' || dir === '') throw new TypeError('the project copy needs the deployment\'s data directory')
   if (typeof tenant !== 'string' || !TENANT.test(tenant)) throw new TypeError('the project copy needs one tenant identifier')
   if (typeof known !== 'function') throw new TypeError('the project copy takes a `known` predicate for configured people')
@@ -173,6 +180,22 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
     ) STRICT;
   `)
   const snapshotRow = db.prepare('SELECT tenant, epoch, version, digest, applied_at, expires_at FROM caverna_snapshot WHERE tenant = ?')
+  // Pin the mode and source of this copy. Never silently adopt a legacy lease
+  // as a producer-dated one, or reopen an authoritative copy in legacy mode.
+  const publicationKey = publication === undefined ? '' : JSON.stringify([publication.issuer, publication.audience, publication.epoch])
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS caverna_publication (tenant TEXT PRIMARY KEY, binding TEXT NOT NULL) STRICT')
+    const bound = db.prepare('SELECT binding FROM caverna_publication WHERE tenant = ?').get(tenant)
+    if (bound ? bound.binding !== publicationKey : publicationKey && snapshotRow.get(tenant))
+      throw new TypeError('the project copy needs an authorized reinitialization for this publication')
+    if (!bound) db.prepare('INSERT INTO caverna_publication VALUES (?, ?)').run(tenant, publicationKey)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    db.close()
+    throw error
+  }
   const upsertSnapshot = db.prepare(`
     INSERT INTO caverna_snapshot (tenant, epoch, version, digest, applied_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (tenant) DO UPDATE SET epoch = excluded.epoch, version = excluded.version, digest = excluded.digest,
@@ -185,7 +208,8 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
     SELECT member.channel AS channel, member.permissions AS permissions
     FROM caverna_project_member AS member
     JOIN caverna_snapshot AS snapshot ON snapshot.tenant = member.tenant
-    WHERE member.tenant = ? AND member.user_id = ? AND member.state = 'active' AND snapshot.expires_at > ?
+    WHERE member.tenant = ? AND member.user_id = ? AND member.state = 'active'
+      AND snapshot.applied_at <= ? AND snapshot.expires_at > ?
     ORDER BY member.channel
   `)
   const counts = db.prepare(`
@@ -202,12 +226,28 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
    * is and changes nothing, so it never renews the lease nor restores an expired project. Every
    * write is one transaction: the copy never holds half a snapshot.
    */
-  function apply(body) {
+  function apply(body, proof) {
     const snapshot = readSnapshot(body, tenant)
     const digest = digestOf(snapshot)
     if (snapshot.digest !== undefined && snapshot.digest !== digest) throw new ProjectionError(409, 'conflict', 'the body\'s digest is not its content\'s')
     const now = clock()
-    const expiresAt = now + leaseMs
+    let expiresAt = now + leaseMs
+    if (publication) {
+      if (snapshot.epoch !== publication.epoch)
+        throw new ProjectionError(409, 'epoch_mismatch', 'unexpected project publication epoch')
+      // The authenticated adapter must bind these facts to the same delivery.
+      if (!isObject(proof) || proof.issuer !== publication.issuer || proof.audience !== publication.audience ||
+          proof.digest !== digest)
+        throw refuse('publication_mismatch', 'the publication does not identify this snapshot')
+      const { issuedAt, validUntil } = proof
+      if (![now, issuedAt, validUntil].every(Number.isSafeInteger) || issuedAt < 0 || issuedAt > now ||
+          validUntil <= issuedAt || validUntil - issuedAt > 300_000 || validUntil > 8_640_000_000_000_000)
+        throw refuse('invalid_validity', 'invalid project publication validity')
+      // Even a delayed, expired higher revision must fence off the older copy.
+      expiresAt = Math.min(validUntil, issuedAt + leaseMs)
+    } else if (proof !== undefined) {
+      throw refuse('publication_mismatch', 'this copy has no bound publisher')
+    }
     db.exec('BEGIN IMMEDIATE')
     try {
       const stored = snapshotRow.get(tenant)
@@ -219,8 +259,9 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
           if (digest !== stored.digest) throw new ProjectionError(409, 'conflict', `version ${stored.version} is already applied with another content`)
           // Already applied: nothing to write. Renewal needs fresh proof from Caverna, which no
           // replay carries, so an expired copy stays expired.
+          const receipt = status()
           db.exec('COMMIT')
-          return status()
+          return receipt
         }
       }
       deleteMembers.run(tenant)
@@ -228,12 +269,13 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
         for (const member of project.members)
           insertMember.run(tenant, project.id, project.channel, project.state, member.userId, JSON.stringify(member.permissions))
       upsertSnapshot.run(tenant, snapshot.epoch, snapshot.version, digest, now, expiresAt)
+      const receipt = status()
       db.exec('COMMIT')
+      return receipt
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
     }
-    return status()
   }
 
   /**
@@ -244,7 +286,8 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
   function accessFor(userId, now = clock()) {
     if (typeof userId !== 'string' || userId === '') return null
     const can = {}
-    for (const row of activeMembers.all(tenant, userId, now)) {
+    if (!Number.isSafeInteger(now)) return null
+    for (const row of activeMembers.all(tenant, userId, now, now)) {
       const permissions = JSON.parse(row.permissions)
       if (permissions.length > 0) can[`${row.channel}/`] = permissions
     }
@@ -257,6 +300,7 @@ export function projectProjection({ dir, tenant, leaseMs, clock = () => Date.now
     if (!row) return null
     const found = counts.get(tenant, tenant, tenant)
     return {
+      ...(publication && { issuer: publication.issuer, audience: publication.audience }),
       tenant: row.tenant,
       epoch: row.epoch,
       version: row.version,

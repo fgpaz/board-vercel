@@ -83,7 +83,7 @@ A person's installations are not the person: only `kind: person` gets the projec
 **Activation gates** (none of them is closed by this cut):
 
 - No authenticated service identity and no receiver route: a snapshot is applied in-process only.
-- No freshness proof: nothing renews. A replay of the accepted snapshot is a no-op, and there is no 304, challenge or authenticated confirmation that could extend a lease, so renewal stays unwired until one proves current contact with Caverna.
+- No live renewal transport. The opt-in in-process publisher binding caps a lease at the producer's deadline and requires a newer version for renewal; repeating a snapshot cannot prolong it. See [project directory validity](../../.docs/wiki/07_technical/TECH-BOARD-IDENTIDAD-CONFIGURACION.md#directorio-de-proyectos-vigencia-de-origen).
 - No measured revocation budget: `BOARD_CAVERNA_LEASE_MS` is the operator's value; until it is measured on the real publication and transport path, the gate stays off.
 - No proven human link: `userId` in a snapshot is Caverna's assertion, and Board only checks that it names a configured person.
 - The copy is read per request, but the read and the operation's own query are not one transaction: the residual window is one request, and an operation already authorized does not re-check it. Measure it before activating; the strict interpretation would move the check into the read query.
