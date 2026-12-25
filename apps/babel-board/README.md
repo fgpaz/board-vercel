@@ -30,6 +30,8 @@ On the Access lane, the verified Access JWT is the sole identity source. A perso
 
 **Pending:** an authorized, private source for the people and installation bindings has not been established. Until it is, the environment above remains the current bootstrap; do not publish an email registry or installation bindings in the tenant `config` channel. Its seeded grants make that channel readable by all people and installations; the `sensitive` label alerts administrators but does not restrict readership. This does not prescribe a migration or move existing identities.
 
+With `BOARD_CAVERNA_API=on`, `POST /api/board/mcp` also publishes these routes as MCP tools for a generic connector (`src/mcp.mjs`; see `.docs/wiki/07_technical/TECH-BOARD-LISTA-HERRAMIENTAS.md`).
+
 ## Authorization decision
 
 Upstream Board grants remain the authorization engine. Every authenticated person belongs to `all-users` and every installation to the `installation:*` grant; administrators configured with `=admin`, and their installations, receive the wider seeded grant. A shared channel `c/<a>-<b>/` is granted to both people and their installations (`installation:<a>:*`, `installation:<b>:*`) by mi-mcp's `board_share`; a people-set is granted by `POST /babel/share` (below) under `shared/v2/<id>`. The bootstrap reconciles these seeded grants on startup and removes grants seeded for the former per-node OIDC identities. There is deliberately no per-thread ACL in this fork. Cloudflare Access must have distinct person-login and Service Auth policies with no fallback.
