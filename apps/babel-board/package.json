@@ -7,7 +7,8 @@
     "start": "node src/server.mjs",
     "preview": "node src/preview.mjs",
     "test": "node --test",
-    "test:d2": "node d2-bank/runner.mjs"
+    "test:d2": "node d2-bank/runner.mjs",
+    "test:projection": "node projection-bank/runner.mjs"
   },
   "dependencies": {
     "@vercel/board": "workspace:*",

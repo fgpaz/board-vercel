@@ -19,6 +19,7 @@ import { boardInbox, personOf, readConfig, startDigest } from './inbox.mjs'
 import { labelPolicy } from './label-policy.mjs'
 import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryError } from './delivery.mjs'
 import { projectProjection } from './project-projection.mjs'
+import { PROJECTION_PATH, projectionPublicationConfig, projectionReceiver } from './project-receiver.mjs'
 import { protectedResource } from './protected-resource.mjs'
 import { boardOperationScope } from './board-operations.mjs'
 import { boardMcp, MCP_PATHS } from './mcp.mjs'
@@ -100,15 +101,19 @@ const notices = sensitiveNotices({ people })
 const inbox = boardInbox({ people, boardUrl: boardUrl.origin })
 // Caverna's project copy, off by default: with it off, nothing reads its store and no request changes.
 // Turned on, it only adds `project/<slug>/` to the Access a person resolves, and a deployment with no
-// copy keeps that family as closed as it is now. No route applies a snapshot yet (an activation gate).
+// copy keeps that family as closed as it is now. A snapshot arrives by HTTP only with
+// BOARD_CAVERNA_PUBLICATION=on, which is off by default too (see project-receiver.mjs).
 const cavernaMode = (process.env.BOARD_CAVERNA ?? 'off').trim().toLowerCase()
 if (cavernaMode !== 'off' && cavernaMode !== 'on') throw new TypeError('BOARD_CAVERNA is off or on')
+const publication = projectionPublicationConfig(process.env, { origin: boardUrl.origin })
 const projection = cavernaMode === 'off' ? null : projectProjection({
   dir: dataDir,
   tenant: process.env.BOARD_CAVERNA_TENANT ?? '',
   leaseMs: Number(process.env.BOARD_CAVERNA_LEASE_MS),
   known: (userId) => people.has(userId),
+  publication: publication?.binding,
 })
+const publicationReceiver = publication === null ? null : projectionReceiver({ ...publication, projection })
 // The Access issuer mints installations' identities; shares name them by it.
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
 // The share policy runs at Board's own grant frontier: no ordinary route, the seed reconciler
@@ -294,6 +299,8 @@ async function dispatch(incoming, outgoing, origin) {
     if (membership) return membership.receive(incoming, outgoing)
     outgoing.writeHead(404); outgoing.end(); return
   }
+  if (publicationReceiver && incoming.url === PROJECTION_PATH && incoming.method === 'POST')
+    return publicationReceiver(incoming, outgoing)
   // The notices canary answers only its two literal paths, before any Board handler and before
   // URL normalization. With it off there is no route here and the request reaches Board as before.
   if (noticesV1 && noticesV1.paths.includes((incoming.url ?? '').split('?')[0])) {
