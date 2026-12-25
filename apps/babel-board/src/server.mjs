@@ -21,6 +21,7 @@ import { DELIVERY_PATH, DELIVERY_ROUTE, deliveryOf, deliveryOpenApi, DeliveryErr
 import { projectProjection } from './project-projection.mjs'
 import { protectedResource } from './protected-resource.mjs'
 import { boardOperationScope } from './board-operations.mjs'
+import { boardMcp, MCP_PATHS } from './mcp.mjs'
 import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
 import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
 import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
@@ -59,9 +60,11 @@ const publicAuthenticate = cavernaApiAuth({ env: process.env, access, custody: m
 const privateDeviceAuth = privateMode === 'on'
   ? cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: false, allowReaderDevices: true })
   : null
+// One MCP request's verified identity, for the routes its tool call runs on.
+const mcpContext = new AsyncLocalStorage()
 const readerGate = createDeviceReaderGate({ trust: backend.trust })
 const authenticate = readerGate.wrapAuthenticate(async (request) => {
-  const capability = privateContext?.getStore()
+  const capability = privateContext?.getStore() ?? mcpContext.getStore()
   if (capability && request.credential === capability.credential) return capability.principal
   if (typeof request.credential === 'string' && request.credential.startsWith('board-private-')) return null
   return publicAuthenticate(request)
@@ -138,6 +141,17 @@ startDigest(app, { people, boardUrl: boardUrl.origin, delivered: inbox.delivered
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
 await ensureAccessGrants(app, issuer, people, installations)
+
+// Board's own tool list for the common connector: there only with the Caverna API on.
+const mcp = protectedBoard
+  ? boardMcp({
+    app,
+    authenticate: publicAuthenticate,
+    send: async (request) => receipts.gone(request, await readerGate.fetch(app, request), app),
+    context: mcpContext,
+    origin: boardUrl.origin,
+  })
+  : null
 
 // The upstream inspector keeps its own-board proxy; this wrapper sends that proxy through the
 // same Access verifier as every other API request, without modifying upstream inspector code.
@@ -273,7 +287,7 @@ function mountRelative(url) {
 // any local handler or URL normalization. It does not authenticate or alter the request.
 async function dispatch(incoming, outgoing, origin) {
   // Never let a private reader capability reach the native credential cache from public ingress.
-  if (privateContext && incoming.rawHeaders.some((value, index) => index % 2 === 1 && /board-private-/i.test(value))) {
+  if (incoming.rawHeaders.some((value, index) => index % 2 === 1 && /board-private-/i.test(value))) {
     outgoing.writeHead(403, { 'cache-control': 'no-store' }); outgoing.end(); return
   }
   if (incoming.url === MEMBERSHIP_PATH && incoming.method === 'POST') {
@@ -302,10 +316,26 @@ async function dispatch(incoming, outgoing, origin) {
     return
   }
   const wellKnown = (incoming.url ?? '').split('?')[0]
-  // MCP discovery probes need the same resource challenge even though Board does not expose an MCP handler.
-  if (protectedBoard && incoming.method === 'POST' && wellKnown === '/mcp' && !incoming.headers.authorization) {
-    outgoing.writeHead(401, unauthorizedHeaders(incoming))
-    outgoing.end('{"error":"unauthorized"}\n')
+  if (mcp && MCP_PATHS.includes(wellKnown)) {
+    try {
+      const headers = new Headers()
+      for (const name of ['authorization', 'dpop']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+      const method = incoming.method ?? 'GET'
+      const response = await mcp(new Request(new URL(incoming.url, origin), {
+        method,
+        headers,
+        ...(method === 'GET' || method === 'HEAD' ? {} : { body: Readable.toWeb(incoming), duplex: 'half' }),
+      }))
+      const responseHeaders = Object.fromEntries(response.headers)
+      if (response.status === 401) responseHeaders['www-authenticate'] = protectedBoard.challenge
+      outgoing.writeHead(response.status, responseHeaders)
+      outgoing.end(Buffer.from(await response.arrayBuffer()))
+    } catch {
+      if (!outgoing.headersSent) {
+        outgoing.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        outgoing.end('{"error":"internal_error"}\n')
+      } else outgoing.destroy()
+    }
     return
   }
   if (protectedBoard && incoming.method === 'GET'

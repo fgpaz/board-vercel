@@ -1,10 +1,11 @@
 import { decodeJwt } from 'jose'
 import { HttpError, markVerified } from '@vercel/board/local-server'
-import { boardOperationScope, parseBoardScopes } from './board-operations.mjs'
+import { BOARD_SCOPES, boardOperationScope, parseBoardScopes } from './board-operations.mjs'
 import { installationSub } from './access.mjs'
 import { cnfOf, targetUri, verifyDpopProof } from './caverna-dpop.mjs'
 import { deviceBindings, deviceOperation, deviceReaderSubject, deviceRequestAllowed, readerOperation } from './caverna-installations.mjs'
 import { createCavernaBearerVerifier } from './caverna-token.mjs'
+import { MCP_PATHS } from './mcp.mjs'
 
 const AUTH_SCHEME = /^([A-Za-z]+) ([^\s,]+)$/
 const MAX_TOKEN_LENGTH = 8192
@@ -13,6 +14,8 @@ const MAX_TOKEN_LENGTH = 8192
 // client is a separate team/node identity and must never be configured as its
 // person client, even if a future operator tries to alias them.
 export const CAVERNA_DEVICE_CLIENT_ID = 'mi-mcp-dispositivo'
+
+const isMcp = (request) => request.method === 'POST' && MCP_PATHS.includes(new URL(request.url).pathname)
 
 // This catalog is deployment-owned; neither token claims nor a photo can create an alias.
 export function cavernaApiAuth({ env, access, custody, teamDomain, people, installations = new Map(), fetch: fetchImpl, clock = Date.now, allowInstallationDevices = true, allowReaderDevices = false }) {
@@ -116,7 +119,10 @@ export function cavernaApiAuth({ env, access, custody, teamDomain, people, insta
         facts: { issuer: 'oidc', iss: issuer, claims: { sub, email: person.email, person: name }, cavernaBearer: true },
       })
     }
-    const required = boardOperationScope(request.method, request.url)
+    // The tool list admits any Board scope; each tool then requires its own.
+    const required = isMcp(request)
+      ? scopes.find((scope) => BOARD_SCOPES.includes(scope)) ?? null
+      : boardOperationScope(request.method, request.url)
     if (required === null || !scopes.includes(required))
       throw new HttpError(403, 'insufficient_scope', `this token lacks the required scope: ${required ?? 'route not admitted'}`, {
         hint: 'Request a Caverna token with the operation scope and the exact Board API resource.',
