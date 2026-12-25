@@ -136,6 +136,52 @@ function accessMembershipRoute({ dir, tenant, project, epoch, teamDomain, audien
   return { receive, readers: custody.readers }
 }
 
+/**
+ * The one service-token + DPoP gate of this app's machine receivers: null admits, else the status.
+ * The verifier pins issuer, audience, tenant, client and scope; this pins the proof, subject and device.
+ */
+export function serviceDpopGate({ verifier, destination, sub, device, clock = Date.now }) {
+  const replay = new Map()
+  return async (incoming) => {
+    if (incoming.method !== 'POST') return 401
+    const authorizations = []
+    const proofs = []
+    for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
+      const name = incoming.rawHeaders[i].toLowerCase()
+      const value = incoming.rawHeaders[i + 1]
+      if (name === 'authorization') authorizations.push(value)
+      else if (name === 'dpop') proofs.push(value)
+    }
+    if (authorizations.length !== 1 || proofs.length !== 1) return 401
+    const authorization = authorizations[0]
+    const proof = proofs[0]
+    if (typeof authorization !== 'string' || typeof proof !== 'string' || proof.length === 0)
+      return 401
+    const match = AUTH_SCHEME.exec(authorization)
+    if (!match || match[1].toLowerCase() !== 'dpop') return 401
+    const token = match[2]
+    if (token.length > MAX_TOKEN_LENGTH) return 401
+
+    let checked
+    try { checked = await verifier.check(new Headers({ authorization: `Bearer ${token}` })) } catch { return 401 }
+    const identity = checked.identity
+    if (!identity) return 401
+    let payload
+    try { payload = decodeJwt(token) } catch { return 401 }
+    // The service token is never accepted unbound or as Bearer: a valid DPoP proof
+    // must present the key whose thumbprint the token pins in cnf.jkt.
+    const cnf = cnfOf(payload)
+    if (!cnf.jkt) return 401
+    const validProof = await verifyDpopProof({
+      proof, token, method: 'POST', url: destination,
+      expectedJkt: cnf.jkt, nowMs: clock(), replay,
+    }).catch(() => false)
+    if (!validProof) return 401
+    if (identity.sub !== sub || identity.device !== device) return 403
+    return null
+  }
+}
+
 function cavernaMembershipRoute({ dir, tenant, project, epoch, origin, caverna, fetch, clock = Date.now }) {
   const destination = validateCavernaConfig({ origin, tenant, caverna })
   const verifier = createCavernaBearerVerifier({
@@ -151,44 +197,11 @@ function cavernaMembershipRoute({ dir, tenant, project, epoch, origin, caverna, 
   // Only this private closure can supply the custody capability after verification.
   const capability = Object.freeze({})
   const custody = boardMembership({ dir, tenant, project, epoch, provider: (value) => value === capability, clock })
-  const replay = new Map()
+  const gate = serviceDpopGate({ verifier, destination, sub: caverna.sub, device: caverna.device, clock })
   async function receive(incoming, outgoing) {
     const reply = (status, body) => { outgoing.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); outgoing.end(JSON.stringify(body)) }
-    if (incoming.method !== 'POST') return reply(401, { error: 'unauthorized' })
-    const authorizations = []
-    const proofs = []
-    for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
-      const name = incoming.rawHeaders[i].toLowerCase()
-      const value = incoming.rawHeaders[i + 1]
-      if (name === 'authorization') authorizations.push(value)
-      else if (name === 'dpop') proofs.push(value)
-    }
-    if (authorizations.length !== 1 || proofs.length !== 1) return reply(401, { error: 'unauthorized' })
-    const authorization = authorizations[0]
-    const proof = proofs[0]
-    if (typeof authorization !== 'string' || typeof proof !== 'string' || proof.length === 0)
-      return reply(401, { error: 'unauthorized' })
-    const match = AUTH_SCHEME.exec(authorization)
-    if (!match || match[1].toLowerCase() !== 'dpop') return reply(401, { error: 'unauthorized' })
-    const token = match[2]
-    if (token.length > MAX_TOKEN_LENGTH) return reply(401, { error: 'unauthorized' })
-
-    let checked
-    try { checked = await verifier.check(new Headers({ authorization: `Bearer ${token}` })) } catch { return reply(401, { error: 'unauthorized' }) }
-    const identity = checked.identity
-    if (!identity) return reply(401, { error: 'unauthorized' })
-    let payload
-    try { payload = decodeJwt(token) } catch { return reply(401, { error: 'unauthorized' }) }
-    // The service token is never accepted unbound or as Bearer: a valid DPoP proof
-    // must present the key whose thumbprint the token pins in cnf.jkt.
-    const cnf = cnfOf(payload)
-    if (!cnf.jkt) return reply(401, { error: 'unauthorized' })
-    const validProof = await verifyDpopProof({
-      proof, token, method: 'POST', url: destination,
-      expectedJkt: cnf.jkt, nowMs: clock(), replay,
-    }).catch(() => false)
-    if (!validProof) return reply(401, { error: 'unauthorized' })
-    if (identity.sub !== caverna.sub || identity.device !== caverna.device) return reply(403, { error: 'forbidden' })
+    const refused = await gate(incoming)
+    if (refused) return reply(refused, { error: refused === 403 ? 'forbidden' : 'unauthorized' })
 
     const chunks = []
     let size = 0
