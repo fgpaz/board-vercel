@@ -24,21 +24,21 @@ Board owns the integration freeze, release manifest and decision to resume. Infr
 
 | What | Value |
 |---|---|
-| Build source | `142bcad347df9a48b98755b211e7adbc24b6140c` — commit desde el que se construyó la imagen |
+| Build source | `ee2278120f62d381a289adcf215a0eac0f6de334` — commit desde el que se construyó la imagen (Board oficial 0.89.0 con parche) |
 | Release config | Commit de `main` que fija el digest en `compose.yaml` |
-| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:7e371faed86aa1c1211d92e5cec116675b6ede1a784de6887c608a49a9a85c6b` |
-| Previous image | `127.0.0.1:5000/babel-board/board@sha256:1cc70dd7b2865002d790357145a8f41049ed3ee7f06664fbb6459a55b260d142`, construida desde `02d414e828c1fe301bca799593cd68140b509393` |
+| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512` |
+| Previous image | `127.0.0.1:5000/babel-board/board@sha256:abff5b11f26c9f554dca8cfdd8ad4aadf50c60a5226e64f426378253aad5c22e`, la que servía antes de este corte |
 
 Never write a digest no read produced: it comes from the publish step (`@sha256:` printed by the push) or an immutable read of the same reference, never from a tag, a default, `latest` or a local Docker image ID. A proposal or an earlier note is not proof of the immutable digest.
 
 ## Recovering the previous image: the one confirmed lane
 
-Change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the previous image and let the automatic deployment run once:
+For this cut (0.57 to 0.89.0), first stop Board, set aside the written volume and restore the cold copy (section above); the previous image must not open data written by the new one. Then change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the previous image and let the automatic deployment run once:
 
 ```yaml
 services:
   board:
-    image: 127.0.0.1:5000/babel-board/board@sha256:1cc70dd7b2865002d790357145a8f41049ed3ee7f06664fbb6459a55b260d142
+    image: 127.0.0.1:5000/babel-board/board@sha256:abff5b11f26c9f554dca8cfdd8ad4aadf50c60a5226e64f426378253aad5c22e
 ```
 
 This is the only lane confirmed for this deployment. A push to `main` composes this exact file, so the same Compose project, its `dokploy.*` deployment labels, the checkpoint Dokploy keeps and the external `babel-board-node-data` volume all stay as they are; nothing builds, no tag is involved and no parallel service appears. One writer: no other push, manual deploy or container change while it runs. Record the previous digest before the change and the new one after it; both stay in the registry by digest.
