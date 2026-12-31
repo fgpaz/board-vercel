@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose'
-import { markVerified } from '@vercel/board/local-server'
+import { markVerified } from '@vercel/board'
 
 const claimFacts = (payload) => Object.fromEntries(
   Object.entries(payload).filter(([key, value]) => /^[A-Za-z0-9_:-]{1,128}$/.test(key)

@@ -27,6 +27,14 @@ links:
 ---
 # Frontera HTTP y descriptor versionado del canal de avisos v1
 
+## Resumen
+
+El descriptor delimita qué puede recibir el destino de un aviso.
+
+## Mapa de componentes
+
+Emisor → adaptador HTTP → receptor. Un descriptor aceptado no acredita entrega ni reemplaza la confirmación.
+
 ## Qué fija
 
 Un adaptador con dos operaciones `POST` y su descriptor versionado, según la forma acordada con

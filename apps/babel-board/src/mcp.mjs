@@ -4,7 +4,8 @@
 // idempotency and label policy are exactly those of a direct request. It adds no permission.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decodeJwt } from 'jose'
-import { BOARD_OPERATIONS, BOARD_WRITE_SCOPE, parseBoardScopes } from './board-operations.mjs'
+import Ajv from 'ajv'
+import { MATCH_TRIAL, MCP_OPERATIONS, BOARD_WRITE_SCOPE, parseBoardScopes } from './board-operations.mjs'
 
 export const MCP_PATHS = Object.freeze(['/mcp', '/api/board/mcp'])
 /** The `_meta` key clients read for search phrases. */
@@ -13,13 +14,53 @@ export const DISCOVERY_META = 'com.contedi/intenciones'
 export const MCP_CREDENTIAL_PREFIX = 'board-private-mcp-'
 
 const MAX_BODY_BYTES = 1_048_576
+import { workContext } from './work-context.mjs'
+import { searchRelated } from './mcp-related.mjs'
 const TASK_PAGE = 50
 const TASK_PAGES = 512
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
+const schemaId = /^[a-z][a-z0-9._-]*@[1-9][0-9]*$/
+const pathId = tool => tool.name === 'board_schema' ? schemaId : PATH_ID
 
 // Name, description and phrases for each served route. A route without an entry, or an entry
 // without a route, stops the server at start.
+const watcherInputs = new Map()
+const trialTools = {
+  'GET /api/board/watchers/matches': ['matches', 'Lease your registered watcher matches; never cache or automatically retry', ['recibir avisos del tablero'], ['pull board notifications']],
+  'POST /api/board/watchers/matches/{id}/ack': ['ack', 'Acknowledge your watcher match with its lease after acceptance; do not retry automatically', ['confirmar un aviso del tablero'], ['acknowledge a board notification']],
+}
 const PUBLISHED = {
+  'POST /api/board/tasks/claim': ['board_task_claim_ready', 'Claim an eligible ready task; wait is at most 300 seconds', ['tomar tarea disponible'], ['claim ready task']],
+  'POST /api/board/tasks/batch': ['board_tasks_batch', 'Create a batch atomically; reuse its id and content on retry', ['crear tareas en lote'], ['create task batch']],
+  'GET /api/board/tasks/batch/{id}': ['board_tasks_batch_status', 'Read a created batch by id and optional request digest', ['consultar lote'], ['read task batch']],
+  'POST /api/board/tasks/{id}/fail': ['board_task_fail', 'Fail a task', ['tarea fail'], ['fail task']],
+  'POST /api/board/tasks/{id}/unblock': ['board_task_unblock', 'Unblock a task', ['tarea unblock'], ['unblock task']],
+  'POST /api/board/tasks/{id}/reopen': ['board_task_reopen', 'Reopen a task', ['tarea reopen'], ['reopen task']],
+  'POST /api/board/tasks/{id}/assign': ['board_task_assign', 'Assign a task', ['tarea assign'], ['assign task']],
+  'POST /api/board/tasks/{id}/needs': ['board_task_needs', 'Needs a task', ['tarea needs'], ['needs task']],
+  'POST /api/board/tasks/{id}/cancel': ['board_task_cancel', 'Cancel a task', ['tarea cancel'], ['cancel task']],
+  'GET /api/board/schemas': ['board_schemas', 'List schemas', ['listar esquemas'], ['list schemas']],
+  'GET /api/board/typing': ['board_typing_list', 'List typing with bounded wait', ['listar escritura'], ['list typing']],
+  'GET /api/board/schedules': ['board_schedules', 'List schedules', ['listar programaciones'], ['list schedules']],
+  'GET /api/board/events': ['board_events', 'Read events with bounded wait', ['leer eventos'], ['read events']],
+  'POST /api/board/channels': ['board_channel_create', 'Create a channel', ['crear canal'], ['create channel']],
+  'POST /api/board/messages/{id}/edit': ['board_edit', 'Edit message text', ['editar mensaje'], ['edit message']],
+  'POST /api/board/messages/{id}/delete': ['board_delete', 'Delete a message', ['borrar mensaje'], ['delete message']],
+  'POST /api/board/messages/{id}/reactions': ['board_react', 'Add or remove a reaction', ['reaccionar'], ['react']],
+  'POST /api/board/messages/{id}/typing': ['board_typing', 'Send typing status', ['indicar escritura'], ['send typing']],
+  'POST /api/board/schedules': ['board_schedule', 'Schedule a message', ['programar mensaje'], ['schedule message']],
+  'POST /api/board/schedules/{id}/cancel': ['board_schedule_cancel', 'Cancel a schedule', ['cancelar programación'], ['cancel schedule']],
+  'POST /api/board/schedules/{id}/update': ['board_schedule_update','Update a schedule interval',['cambiar intervalo de programación'],['change schedule interval']],
+  'GET /api/board/schemas/{id}': ['board_schema','Read a schema',['consultar esquema'],['read one schema']],
+  'GET /api/board/me/inbox': ['board_inbox', 'List my inbox', ['listar mi bandeja'], ['List my inbox']],
+  'GET /api/board/me/inbox/events': ['board_inbox_events', 'Read my inbox changes since its cursor', ['esperar cambios de mi bandeja'], ['Read my inbox changes since its cursor']],
+  'GET /api/board/me/inbox/follows': ['board_inbox_follows', 'List what I follow', ['listar mis seguimientos'], ['List what I follow']],
+  'POST /api/board/me/inbox': ['board_inbox_add', 'Add an item to my inbox', ['agregar a mi bandeja'], ['Add an item to my inbox']],
+  'POST /api/board/me/inbox/remove': ['board_inbox_remove', 'Remove an item from my inbox', ['quitar de mi bandeja'], ['Remove an item from my inbox']],
+  'POST /api/board/me/inbox/read': ['board_inbox_mark', 'Mark read or unread', ['marcar leído o no leído'], ['Mark read or unread']],
+  'POST /api/board/me/inbox/snooze': ['board_inbox_snooze', 'Snooze until a time or pass null to unsnooze', ['posponer o reactivar en bandeja'], ['Snooze until a time or pass null to unsnooze']],
+  'POST /api/board/me/inbox/follow': ['board_inbox_follow', 'Follow a channel or thread', ['seguir canal o hilo'], ['Follow a channel or thread']],
+  'POST /api/board/me/inbox/unfollow': ['board_inbox_unfollow', 'Unfollow a channel or thread', ['dejar de seguir canal o hilo'], ['Unfollow a channel or thread']],
   'GET /api/board/me': ['board_me', 'Who the caller is on Board', ['quién soy en el tablero'], ['who am I on the board']],
   'GET /api/board/channels': ['board_channels', 'List the channels the caller reads', ['listar canales del tablero'], ['list board channels']],
   'GET /api/board/actors': ['board_actors', 'Look up people and bots', ['buscar personas y bots del tablero'], ['find board people and bots']],
@@ -28,7 +69,7 @@ const PUBLISHED = {
   'GET /api/board/messages/{id}': ['board_thread', 'Read a thread: its root and a page of replies; continue with after', ['leer un hilo y sus respuestas'], ['read a thread and its replies']],
   'GET /api/board/posts/{id}': ['board_post_status', 'What happened to a post, by the id it was sent with', ['verificar si un mensaje se publicó'], ['check whether a message was posted']],
   'GET /api/board/tasks': ['board_tasks', 'List tasks', ['mis tareas del tablero', 'listar tareas'], ['my board tasks', 'list tasks']],
-  'POST /api/board/messages': ['board_post', 'Post a message or reply. Reuse the same idempotencyKey and content on every retry', ['publicar un mensaje', 'responder un hilo'], ['post a message', 'reply to a thread']],
+  'POST /api/board/messages': ['board_post', 'Post a message or reply. Persist id before sending (legacy alias: idempotencyKey); supply exactly one. On uncertainty use board_post_status with that id and reconcile before retrying unchanged.', ['publicar un mensaje', 'responder un hilo'], ['post a message', 'reply to a thread']],
   'POST /api/board/messages/{id}/labels': ['board_label', 'Set or unset labels of a message', ['etiquetar un mensaje'], ['label a message']],
   'POST /api/board/tasks': ['board_task_create', 'Create a task, or make a thread one. Reuse the same id on every retry', ['crear una tarea'], ['create a task']],
   'POST /api/board/tasks/{id}/claim': ['board_task_claim', 'Claim a task', ['reclamar una tarea', 'tomar una tarea'], ['claim a task', 'take a task']],
@@ -52,36 +93,89 @@ const TASK_READ = {
 }
 
 /** The tools, derived from the routes a person's Caverna token is admitted to. */
-export function boardTools() {
-  const served = BOARD_OPERATIONS.filter((op) => op.lanes.includes('person'))
+export function boardTools(withMatches=false) {
+  const served = withMatches?[...MCP_OPERATIONS,...MATCH_TRIAL]:MCP_OPERATIONS
+  const catalog = withMatches?{...PUBLISHED,...trialTools}:PUBLISHED
   const tools = served.map((op) => {
-    const entry = PUBLISHED[`${op.method} ${op.path}`]
+    const entry = catalog[`${op.method} ${op.path}`]
     if (!entry) throw new Error(`no published tool for ${op.method} ${op.path}`)
     const [name, description, es, en] = entry
     return { name, description, es, en, write: op.scope === BOARD_WRITE_SCOPE, method: op.method, path: op.path, query: op.query }
   })
-  if (tools.length !== Object.keys(PUBLISHED).length) throw new Error('a published tool has no served route')
-  return [...tools, TASK_READ]
+  if (tools.length !== Object.keys(catalog).length) throw new Error('a published tool has no served route')
+  return [...tools, TASK_READ, {
+    name:'board_find_related', related:true, write:false, method:'GET', path:'/api/board/threads', query:[],
+    description:'Find related threads by exact goal membership, dependencies, actor, labels and state in one authorized channel. Limited non-atomic scan.',
+    es:['buscar entregas relacionadas','consultar dependencias'], en:['find related work','find dependencies'],
+  }, {
+    ...TASK_READ, name:'board_work_context', context:true,
+    description:'Resume a task: current card, owner, assignment, dependencies, explicit decisions, replies, evidence and recent changes. No inferred approval.',
+    es:['retomar una entrega','recuperar el contexto de una tarea'], en:['resume work on a task'],
+  }]
 }
 
 const string = { type: 'string' }
 
 /** A tool's arguments: the path's id, the route's query, and the body Board's OpenAPI publishes. */
 function inputSchema(tool, document) {
+  if (tool.name === 'matches') return {
+    type: 'object', additionalProperties: false, properties: {
+      query: { type: 'object', additionalProperties: false, properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        wait: { type: 'number', minimum: 0, maximum: 25 },
+      } },
+    },
+  }
+  if (tool.related) return {
+    type:'object',additionalProperties:false,required:['channel'],
+    properties:{
+      channel:string,goal:string,text:string,actor:string,state:string,cause:string,
+      labels:{type:'object',additionalProperties:string},
+      relation:{type:'object',required:['id','direction'],additionalProperties:false,
+        properties:{id:string,direction:{enum:['inverse','direct','either']}}},
+    }
+  }
   const properties = {}
   const required = []
   if (tool.path.includes('{id}')) {
-    properties.id = { type: 'string', pattern: PATH_ID.source }
+    properties.id = { type: 'string', pattern: pathId(tool).source }
     required.push('id')
   }
   for (const name of tool.query)
-    properties[name] = name === 'limit' ? { type: 'integer', minimum: 1 }
-      : name === 'label' ? { type: 'array', items: string } : string
+    properties[name] = name === 'wait' ? { type: 'number', minimum: 0, maximum: 300 }
+      : ['unread','read','snoozed','all'].includes(name) ? {type:'boolean'}
+      : ['limit','last'].includes(name) ? { type: 'integer', minimum: 1 }
+      : name === 'label' ? { type: 'array', items: string }
+      : tool.name === 'board_actors' && ['id','handle','bare'].includes(name) ? {anyOf:[string,{type:'array',items:string,minItems:1,maxItems:100}]}
+      : string
   if (tool.method === 'POST') {
     const published = document.paths[tool.path.slice('/api/board'.length)]?.post?.requestBody?.content?.['application/json']?.schema
-    if (!published?.properties) throw new Error(`no published body for ${tool.method} ${tool.path}`)
-    Object.assign(properties, published.properties)
-    required.push(...(published.required ?? []))
+    if (tool.name === 'ack') return {
+      type: 'object', additionalProperties: false, required: ['path', 'body'], properties: {
+        path: { type: 'object', additionalProperties: false, required: ['id'], properties: {
+          id: { type: 'string', minLength: 1, maxLength: 512, pattern: '^(?!\\.{1,2}$).+$' },
+        } },
+        body: { ...published, additionalProperties: false },
+        contentType: { type: 'string', enum: ['application/json'] },
+      },
+    }
+    if (['board_inbox_follow','board_inbox_unfollow'].includes(tool.name) && published?.anyOf) {
+      const choices=published.anyOf
+      return {type:'object', properties:Object.assign({}, ...choices.map(c=>c.properties)), oneOf:choices, additionalProperties:false}
+    }
+    if (!published && ['board_task_unblock','board_task_reopen','board_schedule_cancel'].includes(tool.name)) {
+      if (!document.paths[tool.path.slice('/api/board'.length)]?.post) throw new Error('missing route: ' + tool.path)
+    } else {
+      if (!published?.properties) throw new Error(`no published body for ${tool.method} ${tool.path}`)
+      Object.assign(properties, published.properties)
+      required.push(...(published.required ?? []))
+    }
+  }
+  if (tool.name === 'board_edit' && !required.includes('revision')) required.push('revision')
+  if (tool.name === 'board_post') {
+    const key = {type:'string',pattern:PATH_ID.source}
+    return {type:'object',additionalProperties:false,required,properties:{...properties,id:key,idempotencyKey:key},
+      oneOf:[{required:['id']},{required:['idempotencyKey']}]}
   }
   return { type: 'object', additionalProperties: false, properties, required }
 }
@@ -93,8 +187,8 @@ const completed = (value) => ({ content: [{ type: 'text', text: JSON.stringify(v
  * The MCP endpoint. `authenticate` is Board's own verifier; `send` runs a request through Board;
  * `context` is the store `authenticate` reads the internal credential from.
  */
-export function boardMcp({ app, authenticate, send, context, origin }) {
-  const tools = boardTools()
+export function boardMcp({ app, authenticate, send, context, origin, reservePost, historicalPost, observer, remaining }) {
+  const tools = boardTools(typeof remaining==='function')
   let document
 
   async function inner(principal, credential, method, target, body) {
@@ -116,8 +210,9 @@ export function boardMcp({ app, authenticate, send, context, origin }) {
 
   // The card is the latest reply labeled `card`, or the root while there is none. Its revision is
   // that message's; the state is the task's own, never read from the card.
-  async function taskCard(principal, credential, id) {
-    let card
+  async function taskCard(principal, credential, id, detailed) {
+    const evidence = detailed ? workContext() : null
+    let card, version
     // Forward from the root: without `after` the route answers with the newest replies only.
     let after = id
     for (let page = 0; page < TASK_PAGES; page++) {
@@ -127,10 +222,17 @@ export function boardMcp({ app, authenticate, send, context, origin }) {
       const { message: root, replies } = read.value ?? {}
       // A reply's id answers with its root: that is another message than the one asked for.
       if (root?.id !== id || !root.task || root.deleted || !Array.isArray(replies)) return failed('that id is not a task')
-      card ??= root
-      for (const reply of replies) if (!reply.deleted && typeof reply.labels?.card === 'string') card = reply
+      if (!card) {
+        card = root
+        version = root.version
+        evidence?.collect(root)
+      } else if (version !== root.version) return failed('thread changed during read; retry')
+      for (const reply of replies) {
+        if (!reply.deleted && typeof reply.labels?.card === 'string') card = reply
+        evidence?.collect(reply)
+      }
       if (replies.length === 0)
-        return completed({ id, channel: root.channel, card: { id: card.id, text: card.text }, revision: card.revision, state: root.task.state })
+        return completed({ id, channel: root.channel, card: { id: card.id, text: card.text }, revision: card.revision, state: root.task.state, ...evidence?.result(root) })
       after = replies.at(-1).id
     }
     return failed('the thread is too long to read')
@@ -139,11 +241,59 @@ export function boardMcp({ app, authenticate, send, context, origin }) {
   async function call(principal, credential, tool, schema, args) {
     const unknown = Object.keys(args).find((name) => !Object.hasOwn(schema.properties, name))
     if (unknown !== undefined) return { invalid: `unknown argument: ${unknown}` }
-    const rest = { ...args }
+    if (tool.related) {
+      const {channel,...filters}=args
+      if (!channel || typeof channel !== 'string' || channel.endsWith('/') || !Object.keys(filters).length)
+        return {invalid:'one channel and at least one filter are required'}
+      let remaining=128
+      async function get(path,params){
+        if (--remaining < 0) throw new Error('limit')
+        const read = await inner(principal,credential,'GET',path+'?'+new URLSearchParams(params))
+        if (read.status !== 200 || !read.value) throw new Error('unavailable')
+        return read.value
+      }
+      try {
+        const scan = await searchRelated({
+          channels:[channel],filters,limit:100,maxPages:4,
+          fetchPage:params=>get('/api/board/threads',params),
+          fetchThread:({id,...params})=>get('/api/board/messages/'+encodeURIComponent(id),params),
+        })
+        const items=scan.results.slice(0,100).map(({message:m})=>({
+          id:m.id, revision:m.revision, version:m.version, state:m.task?.state??null, needs:m.task?.needs??[],
+        }))
+        return {result:completed({channel,items,complete:scan.complete && items.length===scan.results.length,
+          omitted:scan.results.length-items.length,issues:scan.issues,consistency:scan.consistency})}
+      } catch (err) {
+        if (err instanceof TypeError) return {invalid:'invalid filter or incompatible page'}
+        return {result:failed(err.message === 'limit' ? 'incomplete: read budget exceeded' : 'related work unavailable')}
+      }
+    }
+    if (Object.hasOwn(args, 'wait') && (!Number.isFinite(args.wait) || args.wait < 0 || args.wait > 300))
+      return {invalid:'wait must be between 0 and 300 seconds'}
+    if (tool.name === 'board_events' && args.last !== undefined && (args.after !== undefined || args.wait !== undefined))
+      return {invalid:'last cannot be combined with after or wait'}
+    if (tool.name === 'board_edit' && !Number.isSafeInteger(args.revision)) return {invalid:'edit requires revision'}
+    let rest = { ...args }
     let path = tool.path
-    if (path.includes('{id}')) {
-      if (typeof rest.id !== 'string' || !PATH_ID.test(rest.id)) return { invalid: 'id is required' }
-      if (tool.taskCard) return { result: await taskCard(principal, credential, rest.id) }
+    if (tool.name === 'matches' || tool.name === 'ack') {
+      // Validate the envelope before unpacking it. Only validators are cached, never leases.
+      if (!watcherInputs.has(tool.name)) watcherInputs.set(tool.name, new Ajv().compile(schema))
+      if (!watcherInputs.get(tool.name)(args)) return { invalid: 'invalid watcher arguments' }
+      if (tool.name === 'matches') rest = args.query ?? {}
+      else {
+        path = path.replace('{id}', encodeURIComponent(args.path.id))
+        rest = args.body
+      }
+    } else if (path.includes('{id}')) {
+      if (typeof rest.id !== 'string' || !pathId(tool).test(rest.id)) return { invalid: 'id is required' }
+      if (tool.taskCard) return { result: await taskCard(principal, credential, rest.id, tool.context) }
+      if (tool.name === 'board_post_status' && historicalPost) {
+        const me = await inner(principal,credential,'GET','/api/board/me')
+        if (me.status !== 200) return {result:failed('actor unavailable')}
+        const prior = historicalPost(me.value, rest.id)
+        if (prior?.conflict) return {result:failed('HTTP 409 ambiguous historical post')}
+        if (prior) rest.id = encodeURIComponent(prior.id)
+      }
       path = path.replace('{id}', rest.id)
       delete rest.id
     }
@@ -151,12 +301,29 @@ export function boardMcp({ app, authenticate, send, context, origin }) {
     let retry
     if (tool.method === 'POST') {
       body = rest
-      // Creating takes a key of the caller's, returned so an uncertain write is retried, not repeated.
-      const key = tool.name === 'board_post' ? (body.id === undefined ? 'idempotencyKey' : null)
-        : tool.name === 'board_task_create' ? 'id' : null
-      if (key) {
-        body[key] ??= randomUUID()
-        retry = { [key]: body[key] }
+      if (tool.name === 'board_post') {
+        if (Object.hasOwn(body,'id') === Object.hasOwn(body,'idempotencyKey'))
+          return {invalid:'supply exactly one of id or idempotencyKey before sending'}
+        const id = body.id ?? body.idempotencyKey
+        if (typeof id !== 'string' || !PATH_ID.test(id)) return {invalid:'invalid post id'}
+        delete body.idempotencyKey
+        body.id = id
+        if (!reservePost) return {result:failed('post ledger unavailable; not sent')}
+        const me = await inner(principal,credential,'GET','/api/board/me')
+        if (me.status !== 200 || typeof me.value?.actor !== 'string' || !me.value.actor)
+          return {result:failed('actor unavailable; not sent')}
+        const prior = historicalPost?.(me.value, id, body)
+        if (prior?.conflict) return {result:failed('HTTP 409 idempotency_key_reused')}
+        if (prior) {
+          const original = await inner(principal,credential,'GET','/api/board/posts/'+encodeURIComponent(prior.id))
+          if (original.status !== 200) return {result:failed('historical post unavailable; not sent')}
+          return {result:{...completed(original.value),_meta:{id}}}
+        }
+        if (!reservePost(me.value.actor,body)) return {result:failed('HTTP 409 idempotency_key_reused')}
+        retry = {id}
+      } else if (['board_task_create', 'board_tasks_batch'].includes(tool.name)) {
+        body.id ??= randomUUID()
+        retry = {id:body.id}
       }
     } else {
       const query = new URLSearchParams()
@@ -165,6 +332,12 @@ export function boardMcp({ app, authenticate, send, context, origin }) {
       if (query.size) path = `${path}?${query}`
     }
     const answer = await inner(principal, credential, tool.method, path, body)
+    if(tool.name==='matches' && answer.status===200 && answer.value?.matches?.length) {
+      const me=await inner(principal,credential,'GET','/api/board/me')
+      if(me.status!==200)return {result:failed('owner unavailable; do not retry automatically')}
+      try{answer.value.matches=remaining(me.value.principal,answer.value.matches)}
+      catch{return {result:failed('window unavailable; do not acknowledge or retry automatically')}}
+    }
     const object = answer.value !== null && typeof answer.value === 'object' && !Array.isArray(answer.value)
     const result = answer.status >= 300 ? failed(`HTTP ${answer.status} ${answer.text}`)
       : object ? completed(answer.value) : { content: [{ type: 'text', text: answer.text }] }
@@ -233,14 +406,20 @@ export function boardMcp({ app, authenticate, send, context, origin }) {
         })),
       })
 
-    const tool = tools.find((item) => item.name === rpc.params?.name)
-    if (!tool) return refuse(-32602, 'unknown tool')
-    if (!scopes.includes(tool.write ? BOARD_WRITE_SCOPE : 'board:read'))
-      return refuse(-32602, `insufficient_scope: ${tool.name} requires ${tool.write ? BOARD_WRITE_SCOPE : 'board:read'}`)
-    const args = rpc.params.arguments ?? {}
-    if (typeof args !== 'object' || args === null || Array.isArray(args)) return refuse(-32602, 'arguments is an object')
-    const credential = `${MCP_CREDENTIAL_PREFIX}${randomBytes(32).toString('hex')}`
-    const outcome = await call(principal, credential, tool, inputSchema(tool, document), args)
+    const tool = tools.find(item => item.name === rpc.params?.name)
+    const dispatch = async () => {
+      if (!tool) return {invalid:'unknown tool'}
+      const permission = tool.write ? BOARD_WRITE_SCOPE : 'board:read'
+      if (!scopes.includes(permission)) return {denied:true, invalid:`insufficient_scope: ${tool.name} requires ${permission}`}
+      if ((tool.name === 'matches' || tool.name === 'ack') && request.headers.has('x-board-can'))
+        return {invalid:'a narrowed caller cannot run watchers'}
+      const args = rpc.params.arguments ?? {}
+      if (typeof args !== 'object' || Array.isArray(args)) return {invalid:'arguments is an object'}
+      const credential = `${MCP_CREDENTIAL_PREFIX}${randomBytes(32).toString('hex')}`
+      return call(principal, credential, tool, inputSchema(tool, document), args)
+    }
+    const classify = value => value.denied ? 'denied' : value.invalid ? 'invalid' : value.result?.isError ? 'error' : 'ok'
+    const outcome = observer ? await observer.dispatch(tool?.name, dispatch, classify) : await dispatch()
     return outcome.invalid ? refuse(-32602, outcome.invalid) : answer(outcome.result)
   }
 }

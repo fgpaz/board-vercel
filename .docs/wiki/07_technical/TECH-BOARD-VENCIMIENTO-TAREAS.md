@@ -17,6 +17,14 @@ links:
 ---
 # Recuperación del vencimiento de tareas locales
 
+## Resumen
+
+La recuperación tras reinicio distingue el vencimiento de la reserva y el momento en que se observa.
+
+## Mapa de componentes
+
+Almacén local → control de reserva → consumidor de tareas. La reprogramación descrita para la base anterior no se presupone en npm: la prueba del candidato observó recuperación al volver a reclamar.
+
 Al abrir un board local, antes de atender solicitudes, Board recorre las tareas persistidas reclamadas y vuelve a armar en el scheduler local el plazo de cada claim, incluso si ya venció. Los temporizadores siguen perteneciendo al proceso; no se añade otro servicio ni almacén. La reapertura ocurre en el primer uso del backend, no por el mero `bind`.
 
 Al dispararse, el consumidor existente relee la tarea y comprueba estado, epoch y plazo actual antes de solicitar el append condicional de `task.expired`. Una renovación, liberación, cancelación u otro claim invalida el temporizador anterior; si compiten entregas, el append condicional vuelve a leer y solo vence el claim vigente una vez. El evento alimenta la transición `readyTransition` existente. Sin scheduler, continúa el vencimiento oportunista de las operaciones de tareas. Si no se puede armar un temporizador, se registra el fallo y se conserva ese mecanismo oportunista.

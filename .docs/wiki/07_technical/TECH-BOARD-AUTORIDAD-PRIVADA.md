@@ -1,4 +1,5 @@
 ---
+wiki_contract: WIKI-CONTRACT-v1
 id: TECH-BOARD-AUTORIDAD-PRIVADA
 kind: technical
 status: draft
@@ -7,6 +8,14 @@ language: es
 ---
 
 # Autoridad privada para una réplica
+
+## Resumen
+
+La autoridad de la réplica depende de una decisión del custodio. No se desprende de poder abrir la base.
+
+## Mapa de componentes
+
+Custodio → selector de propósito → decisión de la instancia. El método del núcleo anterior no es una interfaz garantizada de npm.
 
 `Trust.decidePurpose(selector)` sólo existe al componer `privatePurpose` en proceso. No hay ruta, permiso predeterminado, escucha ni instalación. En `local` la réplica requiere memoria o directorio explícito; una consulta no abre la base ni recupera leases. No usar sobre el servicio vivo. El banco usa una identidad de servicio sintética marcada por el verificador del paquete, ACL locales y una política controlada; no certifica ningún emisor instalado.
 

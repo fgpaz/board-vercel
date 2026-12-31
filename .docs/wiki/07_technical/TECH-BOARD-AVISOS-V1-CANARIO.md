@@ -29,6 +29,14 @@ links:
 ---
 # Canario de avisos v1: montaje, lector puntual y configuración
 
+## Resumen
+
+Un solo aviso permite verificar el destino antes de considerar una activación más amplia.
+
+## Mapa de componentes
+
+Operador → configuración de canario → lector puntual y entrega. El ensayo de migración no activa este montaje.
+
 ## Qué fija
 
 El primer aviso real del canal de avisos v1 es un único mensaje de Board. Este documento fija cómo

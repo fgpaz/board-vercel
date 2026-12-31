@@ -8,6 +8,14 @@ title: Respuestas OpenAPI del Board local
 
 # Respuestas OpenAPI del Board local
 
+## Resumen
+
+La descripción de respuestas orienta al cliente, pero no comprueba el servicio publicado.
+
+## Mapa de componentes
+
+Tabla de operaciones → generación de OpenAPI → cliente. La admisión de rutas se comprueba independientemente.
+
 El documento `/openapi.json` describe las respuestas de las operaciones de la tabla para el Board self-hosted con backend local, sin modificar las respuestas HTTP. Las respuestas de error propias de Board llevan `error.code`; el texto y `hint` dependen del caso. Los esquemas usan variantes por código, no un discriminador `_tag`. No se afirma que otros backends compartan este contrato.
 
 | Ruta | Fuente del éxito | Fuente de rechazos |

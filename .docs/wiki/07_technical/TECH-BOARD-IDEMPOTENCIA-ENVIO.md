@@ -21,6 +21,14 @@ links:
 ---
 # Idempotencia del envío de mensajes
 
+## Resumen
+
+Una clave previa al envío permite conciliar una respuesta perdida.
+
+## Mapa de componentes
+
+Emisor → escritura de mensaje → registro persistido → consulta del resultado. El adaptador npm coteja la huella anterior y vuelve a autorizar la lectura.
+
 ## Qué fija
 
 `POST /messages` acepta un campo JSON opcional `idempotencyKey`, separado del `id` que ya existe. Sirve para que un reintento del emisor —otra máquina, un proceso que se reinició, dos intentos simultáneos— cree el mensaje una sola vez y reciba el mensaje que ya existe, en vez de publicar de nuevo.

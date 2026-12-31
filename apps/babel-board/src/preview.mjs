@@ -13,7 +13,7 @@
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { board, markVerified } from '@vercel/board/local-server'
+import { board, markVerified } from '@vercel/board'
 import { local } from '@vercel/board/backend-local'
 import { cloudflareAccess } from './access.mjs'
 import { ensureAccessGrants } from './grants.mjs'

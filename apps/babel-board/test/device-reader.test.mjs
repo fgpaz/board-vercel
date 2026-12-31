@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createHash, X509Certificate } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { privateIPv4,makeCertificates } from './fixture-listener.mjs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import https from 'node:https'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose'
-import { board } from '@vercel/board/local-server'
+import { board } from '@vercel/board'
+import { grantWriter } from '../src/grant-writer.mjs'
 import { local } from '@vercel/board/backend-local'
 import { cavernaApiAuth } from '../src/caverna-auth.mjs'
 import { createDeviceReaderGate, validDeviceReaderResult } from '../src/device-reader.mjs'
@@ -102,7 +103,7 @@ const finalAccess = async (principal, access) => {
 
 async function makeReplica(_t, { dir = null } = {}) {
   const dataDir = dir ?? await mkdtemp(join(tmpdir(), 'board-reader-'))
-  const backend = local({ dir: dataDir })
+  const backend = grantWriter(local({ dir: dataDir }), dataDir, issuer)
   const auth = makeAuth({ allowReaderDevices: true })
   const gate = createDeviceReaderGate({ trust: backend.trust })
   const app = board({ backend, authenticate: gate.wrapAuthenticate(auth), url: origin, finalAccess })
@@ -143,7 +144,7 @@ async function readerFetch({ gate, app, token, generation, path = '/me', method 
 async function seedFixture(t, replica) {
   const { app, backend } = replica
   await app.createGrants([
-    { principals: [{ kind: 'user', userId: 'bob' }], can: { '*': 'all' } },
+    { principals: [{ kind: 'user', userId: 'bob' }], can: { '*': 'all', 'shared/': [] } },
     { principals: [{ kind: 'oidc', issuer, claims: { sub: subject } }], can: { [channel]: ['read'] } },
   ])
   const visible = await writerPost(app, '/messages', { channel, text: 'visible fixture words' })
@@ -286,7 +287,7 @@ test('AC-04 denies writes, another channel or descendant, profile, wrong audienc
 
   // Public ingress never admits the device client even if the grant and binding exist.
   const publicDir = await mkdtemp(join(tmpdir(), 'board-reader-public-'))
-  const publicBackend = local({ dir: publicDir })
+  const publicBackend = grantWriter(local({ dir: publicDir }), publicDir, issuer)
   const publicAuth = makeAuth({ allowReaderDevices: false })
   const publicGate = createDeviceReaderGate({ trust: publicBackend.trust })
   const publicApp = board({ backend: publicBackend, authenticate: publicGate.wrapAuthenticate(publicAuth), url: origin, finalAccess })
@@ -350,7 +351,7 @@ test('AC-03 denial persists after reopening SQLite with the same reader identity
   assert.deepEqual(await first.app.revokeGrant(seeded.grantId), { revoked: true })
   await first.backend.close()
 
-  const reopenedBackend = local({ dir })
+  const reopenedBackend = grantWriter(local({ dir }), dir, issuer)
   const reopenedGate = createDeviceReaderGate({ trust: reopenedBackend.trust })
   const reopenedAuth = makeAuth({ allowReaderDevices: true })
   const reopenedApp = board({ backend: reopenedBackend, authenticate: reopenedGate.wrapAuthenticate(reopenedAuth), url: origin, finalAccess })
@@ -406,35 +407,6 @@ test('reader and installation device lanes coexist and neither widens the other'
   assert.equal(await publicAuth(request(readerToken, await readerProof(readerToken, 'GET', '/me'), { method: 'GET', url: audience + '/me' })), null)
 })
 
-function privateIPv4() {
-  for (const entries of Object.values(networkInterfaces())) {
-    for (const entry of entries ?? []) {
-      if (entry.family === 'IPv4' && !entry.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(entry.address)) return entry.address
-    }
-  }
-  return null
-}
-
-function openssl(args, cwd) {
-  execFileSync('openssl', args, { cwd, stdio: 'ignore' })
-}
-
-async function makeCertificates(dir) {
-  const config = join(dir, 'server.ext')
-  await writeFile(config, 'subjectAltName=DNS:board-reader.internal\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n')
-  openssl(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '2', '-subj', '/CN=Board Reader Test CA'], dir)
-  openssl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'server.key', '-out', 'server.csr', '-subj', '/CN=board-reader.internal'], dir)
-  openssl(['x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'server.crt', '-days', '2', '-extfile', 'server.ext'], dir)
-  openssl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'client.key', '-out', 'client.csr', '-subj', '/CN=executor-board-reader'], dir)
-  openssl(['x509', '-req', '-in', 'client.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'client.crt', '-days', '2'], dir)
-  const certs = {}
-  for (const name of ['ca', 'server', 'client']) {
-    certs[name] = await readFile(join(dir, `${name}.crt`))
-    certs[`${name}Key`] = await readFile(join(dir, `${name}.key`))
-  }
-  return { ...certs, clientFingerprint: new X509Certificate(certs.client).fingerprint256 }
-}
-
 test('private listener terminates authenticated mTLS/TLS 1.3 and is off by default', async t => {
   const off = await startPrivateListener({ env: {}, app: null, gate: null, deviceAuth: null, origin, context: null })
   assert.equal(off, null)
@@ -443,7 +415,7 @@ test('private listener terminates authenticated mTLS/TLS 1.3 and is off by defau
   if (!host) return t.skip('no private IPv4 interface in this replica')
   const certDir = await mkdtemp(join(tmpdir(), 'board-reader-cert-'))
   const dataDir = await mkdtemp(join(tmpdir(), 'board-reader-listener-'))
-  const backend = local({ dir: dataDir })
+  const backend = grantWriter(local({ dir: dataDir }), dataDir, issuer)
   t.after(async () => { await backend.close(); await rm(dataDir, { recursive: true, force: true }); await rm(certDir, { recursive: true, force: true }) })
   const certs = await makeCertificates(certDir)
   const context = new AsyncLocalStorage()
@@ -460,7 +432,7 @@ test('private listener terminates authenticated mTLS/TLS 1.3 and is off by defau
     }),
   })
   await internalApp.createGrants([
-    { principals: [{ kind: 'user', userId: 'bob' }], can: { '*': 'all' } },
+    { principals: [{ kind: 'user', userId: 'bob' }], can: { '*': 'all', 'shared/': [] } },
     { principals: [{ kind: 'oidc', issuer, claims: { sub: subject } }], can: { [channel]: ['read'] } },
   ])
   assert.equal((await writerPost(internalApp, '/messages', { channel, text: 'private listener words' })).status, 201)

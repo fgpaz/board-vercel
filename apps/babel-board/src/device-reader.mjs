@@ -3,6 +3,7 @@
 // then releases bytes with the generation obtained from that authority. No listener or route is
 // opened here; the caller supplies the authenticated private ingress.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { requestTargets } from './request-target.mjs'
 import { validBoardChannel } from './caverna-installations.mjs'
 
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -27,7 +28,7 @@ function exactGrant(grant, issuer, subject, channel) {
     && Array.isArray(grant.can[channel]) && grant.can[channel].length === 1 && grant.can[channel][0] === 'read'
 }
 
-export async function deviceReaderAuthority(trust, identity) {
+export async function deviceReaderAuthority(trust, identity, binding = null) {
   if (!trust || typeof trust.grants !== 'function' || typeof trust.grantGeneration !== 'function') return null
   const facts = identity?.facts
   const reader = facts?.deviceReader
@@ -35,10 +36,15 @@ export async function deviceReaderAuthority(trust, identity) {
   const subject = facts?.claims?.sub
   if (identity?.kind !== 'workflow' || typeof issuer !== 'string' || typeof subject !== 'string'
     || !plain(reader) || typeof reader.routeRef !== 'string' || typeof reader.destination !== 'string'
-    || !validBoardChannel(reader.channel) || subject !== `service-reader:${reader.routeRef}`) return null
+    || !validBoardChannel(reader.channel)) return null
+  if (binding) {
+    if (binding.kind !== 'reader' || binding.subject !== subject || binding.issuer !== issuer ||
+      binding.routeRef !== reader.routeRef || binding.channel !== reader.channel ||
+      binding.destination !== reader.destination || identity.handle !== subject) return null
+  } else if (subject !== `service-reader:${reader.routeRef}` || identity.handle !== reader.routeRef) return null
   let expectedId
   try { expectedId = `oidc:${new URL(issuer).host.toLowerCase()}:${subject}` } catch { return null }
-  if (identity.id !== expectedId || identity.handle !== reader.routeRef) return null
+  if (identity.id !== expectedId) return null
   const grants = await trust.grants()
   const matching = grants.filter(grant => exactGrant(grant, issuer, subject, reader.channel))
   if (matching.length !== 1) return null
@@ -90,18 +96,31 @@ export function createDeviceReaderGate({ trust, clock = Date.now } = {}) {
   if (!trust || typeof trust.grants !== 'function' || typeof trust.grantGeneration !== 'function')
     throw new TypeError('device reader gate requires internal grant authority')
   const context = new AsyncLocalStorage()
+  const targets = requestTargets()
 
+  // Only the verifier may attach a reader to this request; never add host
+  // fields to the principal returned by the public OIDC verifier.
+  const bindReader = (identity, binding, current) => {
+    const store = context.getStore()
+    if (!store || store.bound || typeof current !== 'function' || !identity?.facts) return false
+    const {channel,routeRef,destination} = binding
+    store.bound = {identity,binding:{...binding},current,reader:{channel,routeRef,destination}}
+    return true
+  }
   const wrapAuthenticate = (authenticate) => async (request) => {
-    const identity = await authenticate(request)
+    const identity = await targets.wrap(authenticate)(request)
     const store = context.getStore()
     // A reader identity is never valid outside the response gate's boundary.
     if (!store) return identity?.facts?.deviceReader ? null : identity
-    if (!identity?.facts?.deviceReader) return identity
+    if (store.privateOnly && !store.bound) return null
+    if (store.bound && store.bound.identity !== identity) return null
+    if (!store.bound && !identity?.facts?.deviceReader) return identity
     if (!isDate(identity.expiresAt) || identity.expiresAt.getTime() <= clock()) return null
-    const generation = await deviceReaderAuthority(trust, identity)
+    const view = store.bound ? {...identity,facts:{...identity.facts,deviceReader:store.bound.reader}} : identity
+    const generation = await deviceReaderAuthority(trust, view, store.bound?.binding)
     if (!generation) return null
     if (request.headers?.get('x-board-grant-generation') !== generation) return null
-    store.identity = identity
+    store.identity = view
     store.generation = generation
     return identity
   }
@@ -117,7 +136,10 @@ export function createDeviceReaderGate({ trust, clock = Date.now } = {}) {
     try { parsed = JSON.parse(new TextDecoder().decode(body)) } catch { return denied() }
     const path = relativePath(request.url, identity.facts.deviceReader.destination)
     if (!path || !validDeviceReaderResult(path, parsed, identity, clock())) return denied()
-    const authority = await deviceReaderAuthority(trust, identity)
+    if (store.bound) {
+      try { if (await store.bound.current() !== true) return denied() } catch { return denied() }
+    }
+    const authority = await deviceReaderAuthority(trust, identity, store.bound?.binding)
     if (!authority || authority !== store.generation || request.headers.get('x-board-grant-generation') !== authority
       || !isDate(identity.expiresAt) || identity.expiresAt.getTime() <= clock()) return denied()
     const headers = new Headers(response.headers)
@@ -126,12 +148,19 @@ export function createDeviceReaderGate({ trust, clock = Date.now } = {}) {
     return new Response(body, { status: 200, headers })
   }
 
+  const fetchPrivate = (app, request) => context.run({privateOnly:true}, async () => {
+    const response = await targets.fetch(app,request)
+    const store = context.getStore()
+    if (!store?.bound || !store.identity || response.status !== 200) return denied()
+    return guardResponse(store,request,response)
+  })
+
   const fetch = (app, request) => context.run({}, async () => {
-    const response = await app.fetch(request)
+    const response = await targets.fetch(app, request)
     const store = context.getStore()
     if (!store?.identity) return response
     return guardResponse(store, request, response)
   })
 
-  return { wrapAuthenticate, fetch, guardResponse }
+  return { wrapAuthenticate, fetch, fetchPrivate, guardResponse, bindReader }
 }

@@ -4,10 +4,19 @@ This procedure applies only to the new Node Board service. Do not stop or modify
 
 1. Do not use Dokploy's generic redeploy as the rollback: for this compose it rebuilds from the git checkout, and Dokploy has no rollback-by-image for it. The rollback target is the previous image, selected by its digest through `main`'s release manifest (below).
 2. Keep the persistent `board-data` volume attached. Do not remove or reinitialize it.
-3. If the new process has written incompatible or corrupt SQLite state, stop the service, copy the current volume aside, restore the latest verified `board-YYYY-MM-DD.sqlite` from `/data/backups/` as `/data/local.db`, and start the previous image. Never overwrite the only backup; retain a copy of the pre-restore volume.
+3. For an identity or storage migration, **never restore only local.db**. A daily snapshot omits attachments, receipts, authority and retry journals. Keep a verified, detached copy of the whole volume before migration, plus a separate working copy. If the new process has written anything, stop cleanly, preserve that entire state separately and reconcile accepted effects and revocations before reverting. Do not roll back consent or replay uncertain sends. Without continuity evidence, keep ingress closed.
 4. Verify the previous revision's `/healthz` returns 200 and check the inspector/API through Cloudflare Access. Record the restored digest/commit and backup filename before attempting another rollout.
 
 Before deployment, capture the current Dokploy revision and confirm the scheduled backup file is present and readable. Deployment remains blocked until the Access application, public URL, and credentials have been configured by reference.
+
+## Single cut: stop and prove a cold volume
+
+Board owns the integration freeze, release manifest and decision to resume. Infra owns the named operator turn, storage and checks on Dokploy. Confirm the old and new images are retrievable by digest, verify the matched Apps return, and name a witness and a second communications path before announcing the window. Historical digests below are examples, not current targets.
+
+1. Drain requests, claims and automation. Freeze pushes, manual deploy/redeploy, schedules and retries. Check Dokploy deployment history and queue by Compose ID under that exclusion, including delayed work. Recheck immediately before stopping; an empty queue alone is not exclusion.
+2. Verify the effective image, mount, single writer, available space and permissions. Send SIGTERM to that exact instance, allow bounded drain without forced kill. Abort on restart, timeout, errors, changed writer or remaining SQLite journals. Never delete journals to force a pass. A zero exit does not prove clean closure.
+3. Compare original to master, then master to working volume, without exporting data. Require the same full file tree, hashes, ownership, modes and timestamps, no links, and immutable SQLite integrity checks. Same-disk copies do not cover host loss. Use only the working volume in rehearsal.
+4. Preserve the master and any later writes until Board accepts both application recovery and the consumer return. Reject mixed versions and require fresh confirmation of live authority. No Pi activation is part of this cut.
 
 ## The release manifest selects an image by digest
 

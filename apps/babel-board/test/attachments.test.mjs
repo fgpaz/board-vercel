@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { board, markVerified } from '@vercel/board/local-server'
+import { board } from '@vercel/board'
 import { local } from '@vercel/board/backend-local'
 import { attachmentReceipts } from '../src/attachments.mjs'
 
@@ -14,7 +14,7 @@ const people = { ada: 'ada@acme.test', bob: 'bob@acme.test' }
 const authenticate = async ({ headers }) => {
   const who = headers.get('x-test-person')
   if (!who || !people[who]) return null
-  return markVerified({ id: `oidc:test:${who}`, kind: 'person', handle: people[who], expiresAt: new Date(Date.now() + 3600_000) })
+  return { id: `oidc:test:${who}`, kind: 'person', handle: people[who], expiresAt: new Date(Date.now() + 3600_000) }
 }
 
 async function until(check, what) {

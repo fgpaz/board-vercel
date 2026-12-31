@@ -15,11 +15,27 @@ links:
 ---
 # Lista propia de herramientas de Board (MCP)
 
+## Resumen
+
+El cliente descubre las herramientas y ejecuta únicamente las permitidas para su sesión.
+
+## Mapa de componentes
+
+Conector → `boardMcp` → operación interna de Board. El catálogo no reemplaza las restricciones de la sesión.
+
 ## Qué publica
 
 Con `BOARD_CAVERNA_API=on`, `POST /api/board/mcp` (y `/mcp`) responde `initialize`, `ping`, `tools/list` y `tools/call`, para que un conector común ofrezca Board sin código propio. Apagado, la ruta no existe.
 
-Cada herramienta es una ruta que Board ya sirve al token Caverna de una persona (`board-operations.mjs`), con `readOnlyHint` y frases en español e inglés en `_meta["com.contedi/intenciones"]`. Se agrega una sola compuesta, `board_task`: devuelve por separado la ficha vigente (última respuesta con la etiqueta `card`, o la raíz), su revisión y el estado de la tarea, recorriendo todas las páginas del hilo. Si una ruta servida no tiene herramienta, el servidor no arranca.
+El [candidato npm](TECH-BOARD-NPM-CANDIDATO.md) ofrece 50 herramientas en el banco de ensayo. No es el catálogo en producción. `board-operations.mjs` distingue rutas HTTP públicas de las que se despachan sólo desde MCP. Cada herramienta declara `readOnlyHint` y frases en español e inglés en `_meta["com.contedi/intenciones"]`. La [comparación con vb](TECH-BOARD-CLI-MCP.md) separa equivalencia parcial y funciones que requieren un entorno autorizado.
+
+### Retomar una entrega
+
+1. Buscar con `board_find_related({channel:"equipo",goal:"12"})`: coincide con la etiqueta `117,12`, pero no con `112`. La relación directa apunta al recurso relacionado y la inversa a los hilos que lo declaran. Las necesidades de la tarea se leen del estado, no del texto. Usa un canal explícito, hasta cuatro páginas de cien registros por lista y hasta 128 lecturas por despacho. Consultar `complete`, `issues` y `omitted`; la lectura no es una instantánea atómica ni una prueba de ausencia.
+2. Leer `board_task({id:"42"})` para obtener ficha vigente (última respuesta con etiqueta `card` o raíz), revisión y estado. Para una vista más completa usar `board_work_context` con el mismo argumento. Distingue titular, asignación y reserva sin devolver su secreto. Da causa, dependencias, cinco entradas recientes y hasta veinte decisiones, veinte respuestas y veinte referencias. No interpreta un comentario como aprobación: sólo `kind=decision`, `kind=reply|answer` y `kind=next` alimentan esos campos. Leer el hilo para completar texto y revisar los omitidos.
+3. Comprobar nuevamente estado, titular, revisión y reserva antes de actuar. La consulta no toma la tarea ni transfiere su reserva. Una entrega no se cierra por una respuesta lateral. `board_edit` exige revisión; al encontrar conflicto volver a leer antes de decidir.
+
+El cursor personal de Inbox, el de eventos de canal, la transición a disponible, marcar como leído y aceptar un efecto son hechos distintos.
 
 ## Permisos
 
@@ -29,7 +45,11 @@ Cada herramienta es una ruta que Board ya sirve al token Caverna de una persona 
 
 ## Reintentos
 
-`board_post` usa `idempotencyKey` y `board_task_create` usa `id`. Si faltan, el servidor los genera y los devuelve en el resultado; repetir con el mismo valor no duplica. Si se pierde la respuesta antes de conocer un valor generado, un reintento sin él puede duplicar: conviene enviarlo desde el primer intento.
+`board_post` exige una clave conocida antes del envío: exactamente una de `id` o `idempotencyKey`, alias anterior. Devuelve `_meta.id`. Si se pierde la respuesta, consultar `board_post_status` y verificar el hilo antes de repetir sin cambios. Una clave gastada con contenido distinto devuelve conflicto. Para tareas y lotes persistir igualmente `id` de antemano; la compatibilidad de una clave generada por el servidor no resuelve una respuesta perdida.
+
+## Observación en ensayo
+
+Con `BOARD_TEST_OBSERVATIONS=on` se conserva una observación local por despacho autenticado, no por lectura interna. Se registran una referencia opaca, servicio, versión, entorno, herramienta pública o categoría genérica, banda de latencia y clase del resultado. Sin argumentos, contenido ni identidad. Esta prueba no envía a PostHog. Un receptor caído no repite la operación. La emisión real y la conciliación de pérdidas con el destino todavía requieren comprobación.
 
 ## Pendiente fuera de este repositorio
 

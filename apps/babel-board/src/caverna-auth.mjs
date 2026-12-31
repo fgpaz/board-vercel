@@ -1,5 +1,5 @@
 import { decodeJwt } from 'jose'
-import { HttpError, markVerified } from '@vercel/board/local-server'
+import { HttpError, markVerified } from '@vercel/board'
 import { BOARD_SCOPES, boardOperationScope, parseBoardScopes } from './board-operations.mjs'
 import { installationSub } from './access.mjs'
 import { cnfOf, targetUri, verifyDpopProof } from './caverna-dpop.mjs'

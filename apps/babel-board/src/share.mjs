@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto'
 import { compileAccess, PERMISSIONS } from '@vercel/board/access'
-import { HttpError } from '@vercel/board/local-server'
+import { HttpError } from '@vercel/board'
 
 /** Where a share is asked for, and how the server publishes it in `/openapi.json`. */
 export const SHARE_PATH = '/babel/share'
@@ -131,7 +131,7 @@ export function shareGrantInput(issuer, names) {
  * The permissions a grant's `can` gives on `channel`, by Board's own matcher. A `can` it can't read
  * is treated as covering the channel: this check refuses, it never guesses in favour of sharing.
  */
-function reaches(can, subtree) {
+export function reaches(can, subtree) {
   try {
     const access = compileAccess(can).narrow({ [`${subtree}/`]: 'all' })
     return PERMISSIONS.some((permission) => access.anywhere(permission))
@@ -163,11 +163,8 @@ function canonicalShare(grant, channel, issuer) {
 }
 
 /**
- * The share policy a deployment opts into: `board({ grantPolicy: shareGrantPolicy({ issuer }) })`.
- *
- * It runs at Board's authoritative grant mutation frontier (`createTrust`, before the conditional
- * append), so every ordinary path is covered alike: `POST /babel/share`, the startup seed
- * reconciler, and any API caller that may change grants. In the reserved `shared/v2/` subspace a
+ * The external grant adapter applies this policy before handing a write to Board.
+ * In the reserved `shared/v2/` subspace a
  * grant that gives access must be exactly one share: its principals must be the canonical
  * people-set of the channel's digest and its `can` only `SHARE_CAN` on that one channel. Anything
  * wider fails before the commit, even if it raced another write, and nothing on the route is what

@@ -12,7 +12,8 @@ const requestUrl = `${target}?limit=5`
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { board } from '@vercel/board/local-server'
+import { board } from '@vercel/board'
+import { requestTargets } from '../src/request-target.mjs'
 import { local } from '@vercel/board/backend-local'
 
 test('installation catalog preserves main routes and the WIP post receipt addition', () => {
@@ -237,7 +238,8 @@ test('bound device reaches the mounted Board as a workflow, limited by scopes an
   const auth = configured(row)
   const dir = await mkdtemp(join(tmpdir(), 'board-device-'))
   const backend = local({ dir })
-  const app = board({ backend, authenticate: auth, url: new URL(audience).origin })
+  const targets = requestTargets()
+  const app = board({ backend, authenticate: targets.wrap(auth), url: new URL(audience).origin })
   t.after(async () => { await backend.close(); await rm(dir, { recursive: true, force: true }) })
   const claims = { cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo', scope: 'board:read board:write', device: 'node_1' }
   const token = await accessToken(claims)
@@ -251,7 +253,7 @@ test('bound device reaches the mounted Board as a workflow, limited by scopes an
     const writing = method === 'POST'
     const req = request(credential, proof, { method, url: htu + (writing ? '' : '?channel=' + channel) })
     req.headers.set('content-type', 'application/json')
-    return app.fetch(writing ? new Request(req, { body: JSON.stringify({ channel, text: 'fixture' }) }) : req)
+    return targets.fetch(app, writing ? new Request(req, { body: JSON.stringify({ channel, text: 'fixture' }) }) : req)
   }
   await app.createGrants([{ principals: [{ kind: 'oidc', issuer, claims: { sub: identity.facts.claims.sub } }],
     can: { 'fixture/': ['read', 'post'], 'readonly/': ['read'] } }])
@@ -284,7 +286,8 @@ test('bound device reads events and channels only inside its grants and adds no 
   }).auth
   const dir = await mkdtemp(join(tmpdir(), 'board-device-read-'))
   const backend = local({ dir })
-  const app = board({ backend, authenticate: auth, url: new URL(audience).origin })
+  const targets = requestTargets()
+  const app = board({ backend, authenticate: targets.wrap(auth), url: new URL(audience).origin })
   t.after(async () => { await backend.close(); await rm(dir, { recursive: true, force: true }) })
   const claims = { cnf: { jkt: esJkt }, clientId: 'mi-mcp-dispositivo', scope: 'board:read board:write', device: 'node_1' }
   const token = await accessToken(claims)
@@ -298,9 +301,9 @@ test('bound device reads events and channels only inside its grants and adds no 
     const htu = audience + path
     const proof = await dpopProof(credential, { htm: method, htu })
     const req = request(credential, proof, { method, url: htu + (query ? `?${query}` : '') })
-    if (body === undefined) return app.fetch(req)
+    if (body === undefined) return targets.fetch(app, req)
     req.headers.set('content-type', 'application/json')
-    return app.fetch(new Request(req, { body: JSON.stringify(body) }))
+    return targets.fetch(app, new Request(req, { body: JSON.stringify(body) }))
   }
   assert.equal((await call(token, 'POST', '/messages', { body: { channel: 'fixture', text: 'visible fixture words' } })).status, 201)
   const secret = await app.fetch(new Request(`${new URL(audience).origin}/messages`, {
