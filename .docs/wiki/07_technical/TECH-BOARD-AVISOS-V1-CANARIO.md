@@ -35,7 +35,7 @@ Un solo aviso permite verificar el destino antes de considerar una activación m
 
 ## Mapa de componentes
 
-Operador → configuración de canario → lector puntual y entrega. El ensayo de migración no activa este montaje.
+Operador → configuración de canario → lector puntual y entrega. El montaje existe en código y está apagado por defecto; en el corte verificado permaneció apagado y no se comprobó recepción.
 
 ## Qué fija
 
@@ -60,7 +60,7 @@ versionado.
 
 ## Lector puntual de Board
 
-El candidato de corrección de PR74 compone una sola lectura en el adaptador, sólo con el canario encendido:
+El servidor compone una sola lectura en el adaptador, sólo con el canario encendido:
 
 - El selector es inmutable y se valida al arrancar el servidor: `messageId` entero positivo,
   `channel` y `destination` no vacíos. No se lee de una petición ni se puede cambiar después.
@@ -141,5 +141,5 @@ forma exacta de la entrada y los límites son los del [contrato HTTP](./TECH-BOA
 
 Cola/admisión general de avisos, otros mensajes, otros canales, otros destinos, grants nuevos,
 fallback de Access, rutas de publicación o historial para el transporte, canario productivo,
-despliegue y cualquier cambio de Traditore o del lector vivo. Este montaje no se enciende en este
-cambio.
+despliegue y cualquier cambio de Traditore o del lector vivo. La configuración predeterminada no
+enciende el montaje.
