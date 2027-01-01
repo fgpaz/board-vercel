@@ -18,13 +18,16 @@ const denied = () => new Response(null, { status: 403, headers: { 'cache-control
 // never a caller-selected connection. revision must change on withdrawal/regrant.
 // consumeProof must atomically reserve (jkt,jti) across restarts until expiresAt;
 // neither missing authority nor a store failure falls back to local acceptance.
-export function executorThreadReader({ issuer, jwksUri, tenant, clientId, trust,
+export function executorThreadReader({ issuer, jwksUri, tenant, clientIds, trust,
   resolve, consumeProof, clock = Date.now, fetch }) {
-  if (typeof clientId !== 'string' || !/^svc_[A-Za-z0-9._-]+$/.test(clientId) || typeof resolve !== 'function' || typeof consumeProof !== 'function')
+  if (!Array.isArray(clientIds) || clientIds.length === 0 ||
+      !clientIds.every(id => typeof id === 'string' && /^svc_[A-Za-z0-9._-]+$/.test(id)) || typeof resolve !== 'function' || typeof consumeProof !== 'function')
     throw new TypeError('C5 requires a service client, connection authority and replay store')
-  const verifier = createCavernaBearerVerifier({
+  // Closed list from the deployment: one client per connection, so a replacement
+  // client can run beside the old one until the old registry row is withdrawn.
+  const verifiers = new Map(clientIds.map(clientId => [clientId, createCavernaBearerVerifier({
     issuer, jwksUri, tenant, clientId, audience: destination, exactScope: 'board-device', clock, fetch,
-  })
+  })]))
   const gate = createDeviceReaderGate({ trust, clock })
   const requests = new WeakMap()
 
@@ -45,6 +48,9 @@ export function executorThreadReader({ issuer, jwksUri, tenant, clientId, trust,
       const url = destination + '/messages/' + id
       const token = typeof authorization === 'string' && /^DPoP ([^\s,]{1,8192})$/i.exec(authorization)?.[1]
       if (!token) return denied()
+      // Unverified client_id only picks the verifier; that verifier checks it again.
+      const verifier = verifiers.get(decodeJwt(token).client_id)
+      if (!verifier) return denied()
       const service = await verifier.verify(new Headers({ authorization: 'Bearer ' + token }))
       // C5 names an immutable service connection, not the incoming C2 bot.
       // Project and channel come only from Board's live binding below.
@@ -65,7 +71,7 @@ export function executorThreadReader({ issuer, jwksUri, tenant, clientId, trust,
         if (!Array.isArray(rows) || rows.length !== 1) return null
         const row = rows[0]
         if (!row || row.issuer !== key.issuer || row.subject !== key.subject ||
-            row.tenant !== tenant || row.clientId !== clientId || row.device !== service.device ||
+            row.tenant !== tenant || row.clientId !== service.clientId || row.device !== service.device ||
             row.jkt !== jkt || row.destination !== destination || !field(row.connection) ||
             !field(row.project) || !field(row.revision) || !validBoardChannel(row.channel) ||
             /[,;=\x00-\x1f]/.test(row.channel) || typeof row.generation !== 'string' || !/^g[1-9]\d*\.r\d+$/.test(row.generation) ||
