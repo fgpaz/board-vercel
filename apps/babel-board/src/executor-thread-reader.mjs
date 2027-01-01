@@ -46,9 +46,14 @@ export function executorThreadReader({ issuer, jwksUri, tenant, clientId, trust,
       const token = typeof authorization === 'string' && /^DPoP ([^\s,]{1,8192})$/i.exec(authorization)?.[1]
       if (!token) return denied()
       const service = await verifier.verify(new Headers({ authorization: 'Bearer ' + token }))
-      if (!service || service.scope !== BOARD_READ_SCOPE || !/^[A-Za-z0-9_.:-]{1,128}$/.test(service.sub)) return denied()
-      const { jkt } = cnfOf(decodeJwt(token))
-      if (!jkt || !await verifyDpopProof({ token, proof, expectedJkt: jkt, method: 'GET', url,
+      // C5 names an immutable service connection, not the incoming C2 bot.
+      // Project and channel come only from Board's live binding below.
+      if (!service || service.scope !== BOARD_READ_SCOPE || !/^brc_[A-Za-z0-9_.-]{1,124}$/.test(service.sub)) return denied()
+      const payload = decodeJwt(token)
+      const { jkt } = cnfOf(payload)
+      if (!jkt || service.device !== jkt || Object.hasOwn(payload, 'client_class') ||
+          Object.hasOwn(payload, 'workload_project')) return denied()
+      if (!await verifyDpopProof({ token, proof, expectedJkt: jkt, method: 'GET', url,
         nowMs: clock(), replay: new Map() })) return denied()
       const claims = decodeJwt(proof)
       if (claims.htu !== url || await consumeProof({ jkt, jti: claims.jti,
