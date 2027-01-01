@@ -15,7 +15,7 @@ La actualización usa el paquete oficial y separa las adaptaciones de Babel de l
 
 Servidor y CLI → paquete npm fijado. La extensión compone identidad, archivos, reintentos y lectura; el volumen, el ingreso y los consumidores se verifican por separado.
 
-Borrador técnico. No habilita el volumen vivo ni recibe tráfico de personas reales. [Matriz de comandos](TECH-BOARD-CLI-MCP.md) · [Transferencias de archivos](TECH-BOARD-ADJUNTOS-DIRECTOS.md) · [Requisitos de identidad](TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md).
+Publicado el 01/01/2027 00:27 UTC (#71935): `main` cbe4852f, imagen `sha256:b4463ac8…`. Copia fría previa en Contabo. Comprobado en producción: ingreso por Caverna vía mi-mcp, lectura y escritura. El documento sigue en borrador. [Matriz de comandos](TECH-BOARD-CLI-MCP.md) · [Transferencias de archivos](TECH-BOARD-ADJUNTOS-DIRECTOS.md) · [Requisitos de identidad](TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md).
 
 ## Paquete e instalación
 
@@ -52,6 +52,6 @@ La prueba posterior a v5 volvió al motor 0.57 sobre una copia con una respuesta
 
 El ensayo de parada con SIGTERM encontró un cierre con código cero y `local.db-wal` y `local.db-shm` todavía presentes: el lector de envíos anteriores seguía abierto. Se cierran ahora ese lector, las observaciones y las proyecciones antes del backend. Se esperan las peticiones y sus operaciones pendientes; fallar al cerrar produce código no cero. La prueba abre la copia fría sin borrar diarios, exige integridad de tres bases y recupera tarea y registro sin duplicar el envío. Es un ensayo de servicio en un directorio sintético, no acreditación del volumen real. El procedimiento de corte queda en `apps/babel-board/ROLLBACK.md`.
 
-## Qué falta antes del corte
+## Resultado del corte y pendientes
 
-Ensayo sobre una copia del volumen real, comparando lo que ve cada identidad en la imagen actual y en la nueva. Verificar ingreso de equipos por Caverna, adjuntos grandes, cliente `vb` distribuido, respaldo integral, exclusión de despliegues y vuelta después de escrituras. Congelar escrituras antes de copiar todo el directorio (SQLite, archivos nativos, `babel-direct`, índices, recibos y `mcp-posts.sqlite`). El procedimiento está en `apps/babel-board/ROLLBACK.md`. Una rama o imagen de prueba no es un despliegue.
+La imagen 0.57 no cerró con SIGTERM en 120 segundos; se forzó la detención y la copia fría incluyó los WAL, con `integrity_check` correcto sobre una copia de la copia. Pendiente: distribuir el CLI `vb` 0.89.0 (los equipos siguen con 0.57.0), comprobar ingreso de personas por Access en producción, adjuntos grandes y el cierre limpio de 0.89.0 en un servicio real. Volver a 0.57 exige restaurar la copia fría (`apps/babel-board/ROLLBACK.md`) y pierde lo escrito después.
