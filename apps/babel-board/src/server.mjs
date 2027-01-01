@@ -32,8 +32,12 @@ import { boardOperationScope } from './board-operations.mjs'
 import { boardMcp, boardTools, MCP_PATHS } from './mcp.mjs'
 import { createMcpObserver } from './mcp-observe.mjs'
 import { closeBoard, pendingWork } from './close-board.mjs'
+import { executorThreadMount } from './executor-thread-mount.mjs'
 import { observationStore } from './observation-store.mjs'
 import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
+import { createDeviceReaderGate } from './device-reader.mjs'
+import { startPrivateListener } from './private-listener.mjs'
+import { fixedCanaryRead } from './notices-v1/canary-port.mjs'
 import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
 import { SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
@@ -49,13 +53,15 @@ if (!publicUrl || !teamDomain || !audience) throw new TypeError('BOARD_URL, CLOU
 const boardUrl = new URL(publicUrl)
 if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || boardUrl.pathname !== '/' || boardUrl.search || boardUrl.hash)
   throw new TypeError('BOARD_URL must be the public https origin of the Board')
-// The notices canary is read before the board exists: its selector seals into `local()`.
+// The immutable selector is deployment configuration, never request input.
 const noticesCanary = canaryNoticesV1Config(process.env)
 
 const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
-if (noticesCanary !== null || (process.env.BOARD_PRIVATE_READER ?? 'off') !== 'off' ||
-    (process.env.BOARD_CAVERNA ?? 'off') !== 'off' || (process.env.BOARD_CAVERNA_PUBLICATION ?? 'off') !== 'off')
-  throw new Error('This release does not serve private readers, notices canary or project projections')
+// Project projections add access to what the grants give; Board 0.89.0 only lets a host narrow it.
+if ((process.env.BOARD_CAVERNA ?? 'off') !== 'off' || (process.env.BOARD_CAVERNA_PUBLICATION ?? 'off') !== 'off')
+  throw new Error('This release does not serve project projections')
+const privateMode = process.env.BOARD_PRIVATE_READER ?? 'off'
+if (!['off', 'on'].includes(privateMode)) throw new TypeError('BOARD_PRIVATE_READER is off or on')
 const backend = grantWriter(local({ dir: dataDir }), dataDir, issuer)
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const membershipPhoto = membershipPhotoConfig(process.env, {
@@ -75,7 +81,15 @@ async function serve(request) {
   for (const key of ['content-length','etag','digest']) headers.delete(key)
   return Response.json(messageEvidence(dataDir, await res.json()), {status: res.status, headers})
 }
+// The private reader's requests carry only the listener's one-time credential, through its gate.
+const privateContext = privateMode === 'on' ? new AsyncLocalStorage() : null
+const readerGate = privateMode === 'on' ? createDeviceReaderGate({ trust: backend.trust }) : null
+const privateAuthenticate = readerGate?.wrapAuthenticate((request) => {
+  const capability = privateContext.getStore()
+  return capability && request.credential === capability.credential ? capability.principal : null
+})
 async function authenticate(request) {
+  if (privateContext?.getStore()) return privateAuthenticate(request)
   const capability = mcpContext.getStore()
   if (capability && request.credential === capability.credential) return capability.principal
   if (typeof request.credential === 'string' && request.credential.startsWith('board-private-')) return null
@@ -95,15 +109,6 @@ const unauthorizedHeaders = (incoming) => ({
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
   ...(protectedBoard ? { 'www-authenticate': challengeFor(incoming) } : {}),
-})
-// The canary shares the membership photo's read face, never its write; without a current photo to
-// authenticate against, it refuses to be composed at all (complete configuration or fail closed).
-const noticesV1 = noticesCanary === null ? null : createCanaryNoticesV1({
-  config: noticesCanary,
-  dataDir,
-  origin: boardUrl.origin,
-  custody: membership?.readers ?? null,
-  readCanary: (signal) => backend.canaryNotice(signal),
 })
 const files = directFiles({ dir: dataDir, origin: boardUrl.origin, send: serve })
 await files.sweep()
@@ -129,9 +134,11 @@ const projection = cavernaMode === 'off' ? null : projectProjection({
   publication: publication?.binding,
 })
 const publicationReceiver = publication === null ? null : projectionReceiver({ ...publication, projection })
+// C5 bot reader (#37655): off by default, private listener only.
+const executorReader = executorThreadMount({ env: process.env, trust: backend.trust })
 const app = board({
   backend,
-  authenticate,
+  authenticate: executorReader.wrapAuthenticate(authenticate),
   url: boardUrl.origin,
   middleware: [labelPolicy({ readPolicy: async (internal) => {
     const record = await readConfig(internal, 'config', 'board.label-schemas')
@@ -140,6 +147,15 @@ const app = board({
     return record.value
   } })],
   watch: { ...receipts.watch, ...notices.watch, ...inbox.watch },
+})
+// The canary shares the membership photo's read face, never its write; without a current photo to
+// authenticate against, it refuses to be composed at all (complete configuration or fail closed).
+const noticesV1 = noticesCanary === null ? null : createCanaryNoticesV1({
+  config: noticesCanary,
+  dataDir,
+  origin: boardUrl.origin,
+  custody: membership?.readers ?? null,
+  readCanary: fixedCanaryRead(app, noticesCanary.selector),
 })
 receipts.start(app)
 // This deployment is one long-running container (compose.yaml, one replica): a timer here is the
@@ -569,13 +585,23 @@ async function dispatch(incoming, outgoing, origin) {
 
 // The response socket can finish before its receipt or first backup is queued.
 const requests = pendingWork()
+const privateServer = privateMode === 'on'
+  ? await startPrivateListener({
+    env: process.env, app, origin: boardUrl.origin, context: privateContext,
+    gate: { fetch: (board, request) => requests.run(() => readerGate.fetch(board, request)) },
+    deviceAuth: cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: false, allowReaderDevices: true }),
+  })
+  : null
 const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) => {
+  // A reused connection must not bring new work once shutdown started.
+  if (stopping) { outgoing.writeHead(503, { connection: 'close', 'retry-after': '30' }); outgoing.end(); return }
   void requests.run(() => dispatch(incoming, outgoing, boardUrl.origin)).catch(() => {
     if (!outgoing.headersSent) outgoing.writeHead(500)
     outgoing.end()
   })
 })
 server.listen(port, '0.0.0.0')
+const executorListener = await executorReader.start(app)
 
 const close = closeBoard({
   server, files, postLedger, backend, observations, history, membership, projection,
@@ -586,6 +612,10 @@ const close = closeBoard({
 })
 function stop() {
   stopping = true
+  privateServer?.close()
+  privateServer?.closeAllConnections()
+  executorListener?.close()
+  executorListener?.closeIdleConnections()
   clearTimeout(backupTimer)
   clearInterval(cleanupTimer)
   return close()

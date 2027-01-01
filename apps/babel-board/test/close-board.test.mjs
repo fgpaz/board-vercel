@@ -36,6 +36,31 @@ if (process.argv.includes('--signal-child')) {
     assert.deepEqual(calls, ['files', 'ledger', 'backend', 'exit:0']);
   });
 
+  test('cuts an open event stream and lets an in-flight write finish', async () => {
+    let finish;
+    const writing = new Promise(resolve => { finish = resolve; });
+    let respond;
+    const server = http.createServer((req, res) => {
+      if (req.method === 'GET') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(':\n\n'); }
+      else { respond = () => res.end('saved'); finish(); }
+    });
+    // As in production, closeBoard exists before the first request arrives.
+    const calls = [];
+    const close = closeBoard({ server, files: { close() {} }, postLedger: null, backend: { close() {} }, exit(code) { calls.push(code); }, log() {} });
+    await listen(server);
+    const target = { host: '127.0.0.1', port: server.address().port, agent: false };
+    const streamCut = new Promise(resolve => http.get({ ...target, headers: { accept: 'text/event-stream' } }, res => { res.resume(); res.on('error', () => {}); res.on('close', resolve); }));
+    const written = new Promise((resolve, reject) => http.request({ ...target, method: 'POST' }, res => { let body = ''; res.on('data', c => body += c); res.on('end', () => resolve(body)); }).on('error', reject).end());
+    await timeout(writing);
+    const closing = close();
+    await timeout(streamCut);
+    assert.deepEqual(calls, []);
+    respond();
+    assert.equal(await timeout(written), 'saved');
+    await timeout(closing);
+    assert.deepEqual(calls, [0]);
+  });
+
   for (const failing of ['server', 'files', 'ledger', 'backend']) {
     test(`continues cleanup and exits nonzero after ${failing} failure without leaking error`, async () => {
       const calls = [], logs = [], secret = 'SENSITIVE-FAILURE-MARKER';

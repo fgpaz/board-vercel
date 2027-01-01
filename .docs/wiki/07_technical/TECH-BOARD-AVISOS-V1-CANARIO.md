@@ -60,9 +60,9 @@ versionado.
 
 ## Lector puntual de Board
 
-Board compone una sola capacidad de lectura de canario, y sólo si `local()` recibió el selector:
+El candidato de corrección de PR74 compone una sola lectura en el adaptador, sólo con el canario encendido:
 
-- El selector es inmutable y se valida al construir `local()`: `messageId` entero positivo,
+- El selector es inmutable y se valida al arrancar el servidor: `messageId` entero positivo,
   `channel` y `destination` no vacíos. No se lee de una petición ni se puede cambiar después.
 - La capacidad no recibe ID, canal, filtro ni destino: recibe únicamente una señal de aborto y
   responde el mensaje exacto, o `null`. No existe lectura general por ID accesible al llamador, ni
@@ -75,9 +75,10 @@ Board compone una sola capacidad de lectura de canario, y sólo si `local()` rec
 - La capacidad no escribe. El estado de entrega vive en el store propio de avisos v1 bajo el
   `dataDir` de Board (`notices-v1/delivery.sqlite`), separado de `local.db`.
 
-La capacidad reutiliza el lector puntual de tablas que ya existía para las lecturas por índice, de
-modo que el mensaje se espera hasta que las tablas aplicaron su índice; no se agrega otra
-proyección ni otra copia del mensaje.
+En 0.89.0 el método público `thread(id)` devuelve un hilo, no un mensaje puntual.
+El adaptador descarta la raíz y las respuestas que no coinciden con el ID. Si el resultado
+no contiene ese ID, no entrega nada. El plazo corta la espera del adaptador, no cancela
+el trabajo interno de Board. No hay otra consulta, copia persistente ni cambio de permisos.
 
 ## Identidad y admisión
 

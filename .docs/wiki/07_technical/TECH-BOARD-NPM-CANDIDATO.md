@@ -15,7 +15,7 @@ La actualización usa el paquete oficial y separa las adaptaciones de Babel de l
 
 Servidor y CLI → paquete npm fijado. La extensión compone identidad, archivos, reintentos y lectura; el volumen, el ingreso y los consumidores se verifican por separado.
 
-Borrador técnico. No habilita el volumen vivo ni recibe tráfico de personas reales. [Matriz de comandos](TECH-BOARD-CLI-MCP.md) · [Transferencias de archivos](TECH-BOARD-ADJUNTOS-DIRECTOS.md) · [Requisitos de identidad](TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md).
+Publicado el 01/01/2027 00:27 UTC (#71935): `main` cbe4852f, imagen `sha256:b4463ac8…`. Copia fría previa en Contabo. Comprobado en producción: ingreso por Caverna vía mi-mcp, lectura y escritura. El documento sigue en borrador. [Matriz de comandos](TECH-BOARD-CLI-MCP.md) · [Transferencias de archivos](TECH-BOARD-ADJUNTOS-DIRECTOS.md) · [Requisitos de identidad](TECH-BOARD-PROTOCOLO-SERVICIOS-ZERO-TRUST.md).
 
 ## Paquete e instalación
 
@@ -52,6 +52,20 @@ La prueba posterior a v5 volvió al motor 0.57 sobre una copia con una respuesta
 
 El ensayo de parada con SIGTERM encontró un cierre con código cero y `local.db-wal` y `local.db-shm` todavía presentes: el lector de envíos anteriores seguía abierto. Se cierran ahora ese lector, las observaciones y las proyecciones antes del backend. Se esperan las peticiones y sus operaciones pendientes; fallar al cerrar produce código no cero. La prueba abre la copia fría sin borrar diarios, exige integridad de tres bases y recupera tarea y registro sin duplicar el envío. Es un ensayo de servicio en un directorio sintético, no acreditación del volumen real. El procedimiento de corte queda en `apps/babel-board/ROLLBACK.md`.
 
-## Qué falta antes del corte
+## Resultado del corte y pendientes
 
-Ensayo sobre una copia del volumen real, comparando lo que ve cada identidad en la imagen actual y en la nueva. Verificar ingreso de equipos por Caverna, adjuntos grandes, cliente `vb` distribuido, respaldo integral, exclusión de despliegues y vuelta después de escrituras. Congelar escrituras antes de copiar todo el directorio (SQLite, archivos nativos, `babel-direct`, índices, recibos y `mcp-posts.sqlite`). El procedimiento está en `apps/babel-board/ROLLBACK.md`. Una rama o imagen de prueba no es un despliegue.
+La imagen 0.57 no cerró con SIGTERM en 120 segundos; se forzó la detención y la copia fría incluyó los WAL, con `integrity_check` correcto sobre una copia de la copia. Pendiente: distribuir el CLI `vb` 0.89.0 (los equipos siguen con 0.57.0), comprobar ingreso de personas por Access en producción, adjuntos grandes y el cierre limpio de 0.89.0 en un servicio real. Volver a 0.57 exige restaurar la copia fría (`apps/babel-board/ROLLBACK.md`) y pierde lo escrito después.
+
+## Capacidades que 0.89.0 no sirve (#31464/76434)
+
+`server.mjs` rechaza al arrancar el lector privado (`BOARD_PRIVATE_READER`), el canario de avisos y las proyecciones (`BOARD_CAVERNA`, `BOARD_CAVERNA_PUBLICATION`). Producción los tenía apagados. #75339 pidió mantener apagada la entrega nueva a Pi, no retirar estas capacidades: la guarda viene del candidato de ensayo y no hay una aprobación explícita para el canario ni las proyecciones.
+
+Quedan en `main` los módulos, pero sin cablear: no se montan el filtro del lector ni su escucha privada, `local()` no recibe el selector del canario y `board()` no recibe `finalAccess`. La última versión que las cablea es `b7cbefa6` (imagen `sha256:abff5b11…`). Quitar solo la guarda no las restituye y dejaría las proyecciones y el lector sin el recorte de permisos: hay que rediseñar ese cableado sobre 0.89.0 y probarlo antes de encender cualquiera.
+
+### Corrección propuesta de PR74 (#31464/76439, no desplegada)
+
+- Lector: la escucha privada usa autenticación de dispositivo separada, credencial interna por petición, `x-board-can` limitado al canal y lectura, y comprobación de generación y vigencia antes de soltar la respuesta. Seis casos sintéticos en `test/device-reader.test.mjs`, incluida revocación y reposición. No acredita un consumidor real.
+- Avisos: selector fijo sobre `thread(id)`, sin entregar el hilo ni elegir otra respuesta. `test/canary-read.test.mjs` cubre una respuesta entre otras, destino incorrecto, aborto y borrado; no prueba el transporte completo. No se confirmó entrega alguna.
+- Proyecciones: siguen rechazadas al arrancar. `authenticate` identifica, el límite de permisos sólo recorta y `Trust.decided` no recibe la persona. Hace falta aplicar la unión sólo a la persona verificada, antes de recortar, también al reevaluar tras el vencimiento. No sustituirla por permisos persistentes. El parche de identidad aprobado no cubre este cambio.
+
+Nada de esto activa Pi, agrega un consumidor ni cambia la configuración de producción.

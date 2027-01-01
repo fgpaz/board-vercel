@@ -3,7 +3,7 @@ services:
     # The release manifest selects a prebuilt, immutable image: nothing builds here on deploy.
     # `apps/babel-board/Dockerfile` stays for a staged build outside this manifest, and the digest
     # is the candidate published to this deployment's registry (see `ROLLBACK.md`).
-    image: 127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512
+    image: 127.0.0.1:5000/babel-board/board@sha256:d0bb7391d7326f380edf7bf22a5cdf49ff7dd29023a0d70b6a7a82cfb4a9d4ad
     # Resolve that digest on every start: never a cached local image, and no build (this service has none).
     pull_policy: always
     restart: unless-stopped

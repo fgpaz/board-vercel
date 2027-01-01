@@ -96,17 +96,13 @@ function makeAuth({ allowInstallationDevices = true, allowReaderDevices = true, 
   })
 }
 
-const finalAccess = async (principal, access) => {
-  const reader = principal.facts?.deviceReader
-  return reader ? access.narrow({ [reader.channel]: ['read'] }) : access
-}
 
 async function makeReplica(_t, { dir = null } = {}) {
   const dataDir = dir ?? await mkdtemp(join(tmpdir(), 'board-reader-'))
   const backend = grantWriter(local({ dir: dataDir }), dataDir, issuer)
   const auth = makeAuth({ allowReaderDevices: true })
   const gate = createDeviceReaderGate({ trust: backend.trust })
-  const app = board({ backend, authenticate: gate.wrapAuthenticate(auth), url: origin, finalAccess })
+  const app = board({ backend, authenticate: gate.wrapAuthenticate(auth), url: origin })
   return { dataDir, backend, app, gate, auth }
 }
 
@@ -290,7 +286,7 @@ test('AC-04 denies writes, another channel or descendant, profile, wrong audienc
   const publicBackend = grantWriter(local({ dir: publicDir }), publicDir, issuer)
   const publicAuth = makeAuth({ allowReaderDevices: false })
   const publicGate = createDeviceReaderGate({ trust: publicBackend.trust })
-  const publicApp = board({ backend: publicBackend, authenticate: publicGate.wrapAuthenticate(publicAuth), url: origin, finalAccess })
+  const publicApp = board({ backend: publicBackend, authenticate: publicGate.wrapAuthenticate(publicAuth), url: origin })
   t.after(async () => { await publicBackend.close(); await rm(publicDir, { recursive: true, force: true }) })
   await publicApp.createGrants([{ principals: [{ kind: 'oidc', issuer, claims: { sub: subject } }], can: { [channel]: ['read'] } }])
   const publicResponse = await readerFetch({ gate: publicGate, app: publicApp, token, generation: (await currentGeneration(publicBackend)).generation, path: '/me' })
@@ -354,7 +350,7 @@ test('AC-03 denial persists after reopening SQLite with the same reader identity
   const reopenedBackend = grantWriter(local({ dir }), dir, issuer)
   const reopenedGate = createDeviceReaderGate({ trust: reopenedBackend.trust })
   const reopenedAuth = makeAuth({ allowReaderDevices: true })
-  const reopenedApp = board({ backend: reopenedBackend, authenticate: reopenedGate.wrapAuthenticate(reopenedAuth), url: origin, finalAccess })
+  const reopenedApp = board({ backend: reopenedBackend, authenticate: reopenedGate.wrapAuthenticate(reopenedAuth), url: origin })
   t.after(async () => { await reopenedBackend.close() })
   const denied = await readerFetch({ gate: reopenedGate, app: reopenedApp, token, generation: seeded.generation, path: '/me' })
   assert.equal(denied.status, 401)
@@ -424,7 +420,6 @@ test('private listener terminates authenticated mTLS/TLS 1.3 and is off by defau
   const internalApp = board({
     backend,
     url: origin,
-    finalAccess,
     authenticate: gate.wrapAuthenticate(async (request) => {
       const capability = context.getStore()
       if (capability && request.credential === capability.credential) return capability.principal

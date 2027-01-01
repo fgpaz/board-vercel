@@ -71,6 +71,8 @@ export async function startPrivateListener({ env, app, gate, deviceAuth, origin,
       const internalHeaders = new Headers({
         accept: 'application/json',
         authorization: `Bearer ${credential}`,
+        // A reader device is read-only in exactly its fixed channel, whatever else its grants may name.
+        'x-board-can': `${identity.facts.deviceReader.channel}=read`,
         'x-board-grant-generation': sourceHeaders.get('x-board-grant-generation'),
       })
       const internalRequest = new Request(target, { method: 'GET', headers: internalHeaders })

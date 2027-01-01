@@ -2,8 +2,8 @@
 
 This procedure applies only to the new Node Board service. Do not stop or modify the Go Board, its data, or its SSH tunnel.
 
-1. Do not use Dokploy's generic redeploy as the rollback: for this compose it rebuilds from the git checkout, and Dokploy has no rollback-by-image for it. The rollback target is the previous image, selected by its digest through `main`'s release manifest (below).
-2. Keep the persistent `board-data` volume attached. Do not remove or reinitialize it.
+1. Do not use Dokploy's generic redeploy as the rollback: it does not select the previous immutable image. The rollback target is the previous image, selected by its digest through `main`'s release manifest (below).
+2. Keep the persistent `babel-board-node-data` volume attached. Do not remove or reinitialize it.
 3. For an identity or storage migration, **never restore only local.db**. A daily snapshot omits attachments, receipts, authority and retry journals. Keep a verified, detached copy of the whole volume before migration, plus a separate working copy. If the new process has written anything, stop cleanly, preserve that entire state separately and reconcile accepted effects and revocations before reverting. Do not roll back consent or replay uncertain sends. Without continuity evidence, keep ingress closed.
 4. Verify the previous revision's `/healthz` returns 200 and check the inspector/API through Cloudflare Access. Record the restored digest/commit and backup filename before attempting another rollout.
 
@@ -11,12 +11,12 @@ Before deployment, capture the current Dokploy revision and confirm the schedule
 
 ## Single cut: stop and prove a cold volume
 
-Board owns the integration freeze, release manifest and decision to resume. Infra owns the named operator turn, storage and checks on Dokploy. Confirm the old and new images are retrievable by digest, verify the matched Apps return, and name a witness and a second communications path before announcing the window. Historical digests below are examples, not current targets.
+Board owns the integration freeze, release manifest and decision to resume. Infra owns the named operator turn, storage and checks on Dokploy. Confirm the old and new images are retrievable by digest, verify the matched Apps return, and name a witness and a second communications path before announcing the window. Use the previous digest recorded below.
 
 1. Drain requests, claims and automation. Freeze pushes, manual deploy/redeploy, schedules and retries. Check Dokploy deployment history and queue by Compose ID under that exclusion, including delayed work. Recheck immediately before stopping; an empty queue alone is not exclusion.
-2. Verify the effective image, mount, single writer, available space and permissions. Send SIGTERM to that exact instance, allow bounded drain without forced kill. Abort on restart, timeout, errors, changed writer or remaining SQLite journals. Never delete journals to force a pass. A zero exit does not prove clean closure.
-3. Compare original to master, then master to working volume, without exporting data. Require the same full file tree, hashes, ownership, modes and timestamps, no links, and immutable SQLite integrity checks. Same-disk copies do not cover host loss. Use only the working volume in rehearsal.
-4. Preserve the master and any later writes until Board accepts both application recovery and the consumer return. Reject mixed versions and require fresh confirmation of live authority. No Pi activation is part of this cut.
+2. For PR76 only (#71935/78641, #78677), wait for Infra's start and T3 acknowledgements of the write freeze. Verify the effective image, mount, single writer, available space and permissions. Infra's independent local unit stops only the outgoing b4463ac8 instance with a 120 s deadline. Forced stop after that deadline is authorized only for this exit. Require stopped state, no OOM, no restart or other writer; exit 137 is acceptable only in that case. Do not require all proxy connections to disappear.
+3. Make one cold copy of the complete volume on the host, including SQLite journals and WAL. Never remove journals. Verify the file manifest, hashes and read-only integrity checks for both databases on the copy. Same-disk copies do not cover host loss. Do not merge until Infra confirms success over T3.
+4. If verification fails, do not merge or repeat the copy. Infra resumes the previous container on the existing volume after confirming no other writer. Preserve all accepted writes. Neither Pi nor the C5 reader is activated by this release.
 
 ## The release manifest selects an image by digest
 
@@ -24,21 +24,21 @@ Board owns the integration freeze, release manifest and decision to resume. Infr
 
 | What | Value |
 |---|---|
-| Build source | `ee2278120f62d381a289adcf215a0eac0f6de334` — commit desde el que se construyó la imagen (Board oficial 0.89.0 con parche) |
+| Build source | `78d072ef2556eacc99a22db9a29a911534472fcf` — Board 0.89.0, private readers and canary off by default |
 | Release config | Commit de `main` que fija el digest en `compose.yaml` |
-| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512` |
-| Previous image | `127.0.0.1:5000/babel-board/board@sha256:abff5b11f26c9f554dca8cfdd8ad4aadf50c60a5226e64f426378253aad5c22e`, la que servía antes de este corte |
+| Image (candidate) | Use `services.board.image` in `compose.yaml` only after the registry receipt matches it and it differs from the previous image. Otherwise stop. |
+| Previous image | `127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512` (release `cbe4852f`) |
 
 Never write a digest no read produced: it comes from the publish step (`@sha256:` printed by the push) or an immutable read of the same reference, never from a tag, a default, `latest` or a local Docker image ID. A proposal or an earlier note is not proof of the immutable digest.
 
 ## Recovering the previous image: the one confirmed lane
 
-For this cut (0.57 to 0.89.0), first stop Board, set aside the written volume and restore the cold copy (section above); the previous image must not open data written by the new one. Then change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the previous image and let the automatic deployment run once:
+Both images use 0.89.0 with the same storage format. If rollback is needed after promotion, freeze writes, stop only the candidate and preserve the current compatible volume. Reuse it with the previous configuration. Do not restore over later writes or use the historical 0.57 snapshot. If recovery from backup is needed, keep admission closed pending reconciliation of accepted effects and revocations with the storage owner. Never retry an uncertain operation. To return to the previous image, change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the previous image and let the automatic deployment run once:
 
 ```yaml
 services:
   board:
-    image: 127.0.0.1:5000/babel-board/board@sha256:abff5b11f26c9f554dca8cfdd8ad4aadf50c60a5226e64f426378253aad5c22e
+    image: 127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512
 ```
 
 This is the only lane confirmed for this deployment. A push to `main` composes this exact file, so the same Compose project, its `dokploy.*` deployment labels, the checkpoint Dokploy keeps and the external `babel-board-node-data` volume all stay as they are; nothing builds, no tag is involved and no parallel service appears. One writer: no other push, manual deploy or container change while it runs. Record the previous digest before the change and the new one after it; both stay in the registry by digest.
