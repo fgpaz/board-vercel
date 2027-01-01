@@ -32,6 +32,7 @@ import { boardOperationScope } from './board-operations.mjs'
 import { boardMcp, boardTools, MCP_PATHS } from './mcp.mjs'
 import { createMcpObserver } from './mcp-observe.mjs'
 import { closeBoard, pendingWork } from './close-board.mjs'
+import { executorThreadMount } from './executor-thread-mount.mjs'
 import { observationStore } from './observation-store.mjs'
 import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
 import { createDeviceReaderGate } from './device-reader.mjs'
@@ -133,9 +134,11 @@ const projection = cavernaMode === 'off' ? null : projectProjection({
   publication: publication?.binding,
 })
 const publicationReceiver = publication === null ? null : projectionReceiver({ ...publication, projection })
+// C5 bot reader (#37655): off by default, private listener only.
+const executorReader = executorThreadMount({ env: process.env, trust: backend.trust })
 const app = board({
   backend,
-  authenticate,
+  authenticate: executorReader.wrapAuthenticate(authenticate),
   url: boardUrl.origin,
   middleware: [labelPolicy({ readPolicy: async (internal) => {
     const record = await readConfig(internal, 'config', 'board.label-schemas')
@@ -598,6 +601,7 @@ const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) =
   })
 })
 server.listen(port, '0.0.0.0')
+const executorListener = await executorReader.start(app)
 
 const close = closeBoard({
   server, files, postLedger, backend, observations, history, membership, projection,
@@ -610,6 +614,8 @@ function stop() {
   stopping = true
   privateServer?.close()
   privateServer?.closeAllConnections()
+  executorListener?.close()
+  executorListener?.closeIdleConnections()
   clearTimeout(backupTimer)
   clearInterval(cleanupTimer)
   return close()
