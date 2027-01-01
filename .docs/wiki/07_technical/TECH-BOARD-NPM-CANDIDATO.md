@@ -55,3 +55,9 @@ El ensayo de parada con SIGTERM encontró un cierre con código cero y `local.db
 ## Resultado del corte y pendientes
 
 La imagen 0.57 no cerró con SIGTERM en 120 segundos; se forzó la detención y la copia fría incluyó los WAL, con `integrity_check` correcto sobre una copia de la copia. Pendiente: distribuir el CLI `vb` 0.89.0 (los equipos siguen con 0.57.0), comprobar ingreso de personas por Access en producción, adjuntos grandes y el cierre limpio de 0.89.0 en un servicio real. Volver a 0.57 exige restaurar la copia fría (`apps/babel-board/ROLLBACK.md`) y pierde lo escrito después.
+
+## Capacidades que 0.89.0 no sirve (#31464/76434)
+
+`server.mjs` rechaza al arrancar el lector privado (`BOARD_PRIVATE_READER`), el canario de avisos y las proyecciones (`BOARD_CAVERNA`, `BOARD_CAVERNA_PUBLICATION`). Producción los tenía apagados. #75339 pidió mantener apagada la entrega nueva a Pi, no retirar estas capacidades: la guarda viene del candidato de ensayo y no hay una aprobación explícita para el canario ni las proyecciones.
+
+Quedan en `main` los módulos, pero sin cablear: no se montan el filtro del lector ni su escucha privada, `local()` no recibe el selector del canario y `board()` no recibe `finalAccess`. La última versión que las cablea es `b7cbefa6` (imagen `sha256:abff5b11…`). Quitar solo la guarda no las restituye y dejaría las proyecciones y el lector sin el recorte de permisos: hay que rediseñar ese cableado sobre 0.89.0 y probarlo antes de encender cualquiera.
