@@ -590,6 +590,8 @@ const privateServer = privateMode === 'on'
   })
   : null
 const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) => {
+  // A reused connection must not bring new work once shutdown started.
+  if (stopping) { outgoing.writeHead(503, { connection: 'close', 'retry-after': '30' }); outgoing.end(); return }
   void requests.run(() => dispatch(incoming, outgoing, boardUrl.origin)).catch(() => {
     if (!outgoing.headersSent) outgoing.writeHead(500)
     outgoing.end()

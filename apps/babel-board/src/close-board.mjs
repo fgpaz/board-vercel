@@ -1,6 +1,13 @@
 // Stop ingress first. A process exit code alone never certifies a cold copy.
-export function closeBoard({ server, files, postLedger, backend, exit, log, drain, observations, history, membership, projection }) {
+export function closeBoard({ server, files, postLedger, backend, exit, log, drain, observations, history, membership, projection, grace = 30_000 }) {
   let stopping
+  const streams = new Set()
+  // Event streams never finish by themselves; server.close() would wait on them forever.
+  server.on('request', (req, res) => {
+    if (req.method !== 'GET' || !req.headers.accept?.includes('text/event-stream')) return
+    streams.add(res)
+    res.once('close', () => streams.delete(res))
+  })
   async function shutdown() {
     let failed = false
     const attempt = async (stage, close) => {
@@ -11,7 +18,11 @@ export function closeBoard({ server, files, postLedger, backend, exit, log, drai
       }
     }
     await attempt('http', () => new Promise((resolve, reject) => {
-      server.close(error => error ? reject(error) : resolve())
+      // Whatever is still connected after the grace period is cut; keep it below the stop timeout.
+      const cut = setTimeout(() => server.closeAllConnections(), grace)
+      server.close(error => { clearTimeout(cut); error ? reject(error) : resolve() })
+      server.closeIdleConnections()
+      for (const res of streams) res.destroy()
     }))
     if (drain) await attempt('pending work', drain)
     await attempt('attachments', () => files.close())
