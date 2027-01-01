@@ -24,21 +24,21 @@ Board owns the integration freeze, release manifest and decision to resume. Infr
 
 | What | Value |
 |---|---|
-| Build source | `ee2278120f62d381a289adcf215a0eac0f6de334` — commit desde el que se construyó la imagen (Board oficial 0.89.0 con parche) |
+| Build source | `fab68b4b1b8c6b0e8e2c4377e6cd6c91b2ab31e5` — Board 0.89.0, private reader and canary off by default |
 | Release config | Commit de `main` que fija el digest en `compose.yaml` |
-| Image (candidate) | `127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512` |
-| Previous image | `127.0.0.1:5000/babel-board/board@sha256:abff5b11f26c9f554dca8cfdd8ad4aadf50c60a5226e64f426378253aad5c22e`, la que servía antes de este corte |
+| Image (candidate) | Use `services.board.image` in `compose.yaml` only after the registry receipt matches it and it differs from the previous image. Otherwise stop. |
+| Previous image | `127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512` (release `cbe4852f`) |
 
 Never write a digest no read produced: it comes from the publish step (`@sha256:` printed by the push) or an immutable read of the same reference, never from a tag, a default, `latest` or a local Docker image ID. A proposal or an earlier note is not proof of the immutable digest.
 
 ## Recovering the previous image: the one confirmed lane
 
-For this cut (0.57 to 0.89.0), first stop Board, set aside the written volume and restore the cold copy (section above); the previous image must not open data written by the new one. Then change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the previous image and let the automatic deployment run once:
+Both images use 0.89.0. Do not use the historical 0.57 snapshot. If the candidate has accepted writes, stop admission, preserve the complete written volume separately and reconcile accepted effects and revocations with the storage owner before restoring anything. Never discard later writes or retry an uncertain operation. Before reopening, restore only this window's verified full cold copy with the previous configuration. Then change the pinned digest in `main`'s `apps/babel-board/compose.yaml` to the previous image and let the automatic deployment run once:
 
 ```yaml
 services:
   board:
-    image: 127.0.0.1:5000/babel-board/board@sha256:abff5b11f26c9f554dca8cfdd8ad4aadf50c60a5226e64f426378253aad5c22e
+    image: 127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512
 ```
 
 This is the only lane confirmed for this deployment. A push to `main` composes this exact file, so the same Compose project, its `dokploy.*` deployment labels, the checkpoint Dokploy keeps and the external `babel-board-node-data` volume all stay as they are; nothing builds, no tag is involved and no parallel service appears. One writer: no other push, manual deploy or container change while it runs. Record the previous digest before the change and the new one after it; both stay in the registry by digest.
