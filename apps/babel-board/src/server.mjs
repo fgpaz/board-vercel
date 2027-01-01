@@ -1,17 +1,24 @@
 import { createServer } from 'node:http'
+import { registro } from './registro.mjs'
+import {matchWindow} from './match-window.mjs'
+import { legacyPosts } from './legacy-posts.mjs'
+import { directFiles } from './direct-files.mjs'
+import { messageEvidence } from './message-evidence.mjs'
+import { grupos } from './grupos.mjs'
+import { grantWriter } from './grant-writer.mjs'
+import { requestTargets } from './request-target.mjs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, rename, rm, stat } from 'node:fs/promises'
 import { DatabaseSync, backup } from 'node:sqlite'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { board } from '@vercel/board/local-server'
+import { board } from '@vercel/board'
 import { local } from '@vercel/board/backend-local'
 import { inspector } from '@vercel/board/inspect'
 import { accessAssertion, cloudflareAccess, parseBoardInstallations, parseBoardPeople } from './access.mjs'
 import { cavernaApiAuth } from './caverna-auth.mjs'
-import { createDeviceReaderGate } from './device-reader.mjs'
-import { startPrivateListener } from './private-listener.mjs'
+
 import { ensureAccessGrants } from './grants.mjs'
 import { attachmentReceipts } from './attachments.mjs'
 import { sensitiveNotices } from './notices.mjs'
@@ -22,10 +29,13 @@ import { projectProjection } from './project-projection.mjs'
 import { PROJECTION_PATH, projectionPublicationConfig, projectionReceiver } from './project-receiver.mjs'
 import { protectedResource } from './protected-resource.mjs'
 import { boardOperationScope } from './board-operations.mjs'
-import { boardMcp, MCP_PATHS } from './mcp.mjs'
+import { boardMcp, boardTools, MCP_PATHS } from './mcp.mjs'
+import { createMcpObserver } from './mcp-observe.mjs'
+import { closeBoard, pendingWork } from './close-board.mjs'
+import { observationStore } from './observation-store.mjs'
 import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
 import { canaryNoticesV1Config, createCanaryNoticesV1 } from './notices-v1/canary-mount.mjs'
-import { ensureShareGrant, SHARE_PATH, ShareError, shareGrantPolicy, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
+import { SHARE_PATH, ShareError, shareOpenApi, sharePeople, shareRequester } from './share.mjs'
 
 const port = Number(process.env.PORT ?? 3000)
 const dataDir = process.env.BOARD_DATA_DIR ?? '/data'
@@ -42,34 +52,35 @@ if (boardUrl.protocol !== 'https:' || boardUrl.username || boardUrl.password || 
 // The notices canary is read before the board exists: its selector seals into `local()`.
 const noticesCanary = canaryNoticesV1Config(process.env)
 
-const backend = local({
-  dir: dataDir,
-  publicUrl: boardUrl.origin,
-  // The canary's one message is sealed here, at construction: no request chooses it and no route
-  // reads any other message by ID. Off (the default), the board composes no canary read at all.
-  ...(noticesCanary === null ? {} : { canaryNotice: noticesCanary.selector }),
-})
+const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
+if (noticesCanary !== null || (process.env.BOARD_PRIVATE_READER ?? 'off') !== 'off' ||
+    (process.env.BOARD_CAVERNA ?? 'off') !== 'off' || (process.env.BOARD_CAVERNA_PUBLICATION ?? 'off') !== 'off')
+  throw new Error('This release does not serve private readers, notices canary or project projections')
+const backend = grantWriter(local({ dir: dataDir }), dataDir, issuer)
 const access = cloudflareAccess({ teamDomain, audience, people, installations })
 const membershipPhoto = membershipPhotoConfig(process.env, {
   dir: dataDir, origin: boardUrl.origin, teamDomain, humanAudience: audience,
 })
 const membership = membershipPhoto === null ? null : membershipRoute(membershipPhoto)
-const privateMode = process.env.BOARD_PRIVATE_READER ?? 'off'
-if (!['off', 'on'].includes(privateMode)) throw new TypeError('BOARD_PRIVATE_READER is off or on')
-const privateContext = privateMode === 'on' ? new AsyncLocalStorage() : null
 const publicAuthenticate = cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: true, allowReaderDevices: false })
-const privateDeviceAuth = privateMode === 'on'
-  ? cavernaApiAuth({ env: process.env, access, custody: membership?.readers, teamDomain, people, installations, allowInstallationDevices: false, allowReaderDevices: true })
-  : null
-// One MCP request's verified identity, for the routes its tool call runs on.
 const mcpContext = new AsyncLocalStorage()
-const readerGate = createDeviceReaderGate({ trust: backend.trust })
-const authenticate = readerGate.wrapAuthenticate(async (request) => {
-  const capability = privateContext?.getStore() ?? mcpContext.getStore()
+const targets = requestTargets()
+const verifyTarget = targets.wrap(publicAuthenticate)
+async function serve(request) {
+  const res = await targets.fetch(app, request)
+  const path = mountRelative(new URL(request.url).pathname)
+  if (!res.ok || request.method !== 'GET' || !/^\/(messages(?:\/[0-9]+)?|threads|tasks)$/.test(path)
+      || !res.headers.get('content-type')?.startsWith('application/json')) return res
+  const headers = new Headers(res.headers)
+  for (const key of ['content-length','etag','digest']) headers.delete(key)
+  return Response.json(messageEvidence(dataDir, await res.json()), {status: res.status, headers})
+}
+async function authenticate(request) {
+  const capability = mcpContext.getStore()
   if (capability && request.credential === capability.credential) return capability.principal
   if (typeof request.credential === 'string' && request.credential.startsWith('board-private-')) return null
-  return publicAuthenticate(request)
-})
+  return verifyTarget(request)
+}
 const protectedBoard = (process.env.BOARD_CAVERNA_API ?? 'off') === 'on'
   ? protectedResource({
     origin: boardUrl.origin,
@@ -94,7 +105,11 @@ const noticesV1 = noticesCanary === null ? null : createCanaryNoticesV1({
   custody: membership?.readers ?? null,
   readCanary: (signal) => backend.canaryNotice(signal),
 })
-const receipts = attachmentReceipts({ dataDir })
+const files = directFiles({ dir: dataDir, origin: boardUrl.origin, send: serve })
+await files.sweep()
+const work = pendingWork()
+const cleanupTimer = setInterval(() => work.run(() => files.sweep()).catch(() => console.error('Board upload cleanup failed')), 15 * 60 * 1000).unref()
+const receipts = attachmentReceipts({ dataDir, directFiles: files })
 // A sensitive `config` key tells its administrators at once; every other watcher keeps its own channel.
 const notices = sensitiveNotices({ people })
 // Each person's inbox: immediate entries as messages arrive, and the digest on this process's timer.
@@ -114,23 +129,10 @@ const projection = cavernaMode === 'off' ? null : projectProjection({
   publication: publication?.binding,
 })
 const publicationReceiver = publication === null ? null : projectionReceiver({ ...publication, projection })
-// The Access issuer mints installations' identities; shares name them by it.
-const issuer = new URL(teamDomain.includes('://') ? teamDomain : `https://${teamDomain}`).origin
-// The share policy runs at Board's own grant frontier: no ordinary route, the seed reconciler
-// included, can make a `shared/v2/` grant that isn't exactly one share.
-const projectionFinalAccess = projection ? projection.finalAccess : async (_principal, access) => access
-const finalAccess = async (principal, access) => {
-  const narrowed = await projectionFinalAccess(principal, access)
-  const reader = principal.facts?.deviceReader
-  // A reader device is read-only in exactly its fixed channel, whatever else its grants may name.
-  return reader ? narrowed.narrow({ [reader.channel]: ['read'] }) : narrowed
-}
 const app = board({
   backend,
   authenticate,
   url: boardUrl.origin,
-  finalAccess,
-  grantPolicy: shareGrantPolicy({ issuer }),
   middleware: [labelPolicy({ readPolicy: async (internal) => {
     const record = await readConfig(internal, 'config', 'board.label-schemas')
     if (!record) return null
@@ -146,13 +148,30 @@ startDigest(app, { people, boardUrl: boardUrl.origin, delivered: inbox.delivered
 
 // These are ordinary upstream grants; the board does not implement a second authorization engine.
 await ensureAccessGrants(app, issuer, people, installations)
+const shareGroup = grupos(app, issuer)
 
 // Board's own tool list for the common connector: there only with the Caverna API on.
+const history = protectedBoard ? legacyPosts(dataDir) : null
+const postLedger = protectedBoard ? registro(join(dataDir, 'mcp-posts.sqlite')) : null
+// Opt-in test outbox; this fixture is not a production telemetry receiver.
+const matchTrial = process.env.BOARD_TEST_MATCHES==='on'
+const observations = protectedBoard && process.env.BOARD_TEST_OBSERVATIONS === 'on'
+  ? observationStore(join(dataDir,'mcp-test-events.sqlite')) : null
+const observed = observations
+  ? createMcpObserver({
+      service:'board', environment:'trial', version:'0.89.0', traffic:'test',
+      tools:boardTools(matchTrial).map(tool => tool.name), store:observations,
+      emit:async () => { throw new Error('no external receiver configured for the trial') },
+    }) : null
 const mcp = protectedBoard
   ? boardMcp({
     app,
     authenticate: publicAuthenticate,
-    send: async (request) => receipts.gone(request, await readerGate.fetch(app, request), app),
+    reservePost: postLedger.reservePost,
+    historicalPost: history.find,
+    remaining:matchTrial?(owner,matches)=>matchWindow(dataDir,owner,matches):undefined,
+    observer: observed,
+    send: async (request) => receipts.gone(request, await files.fetch(request), app),
     context: mcpContext,
     origin: boardUrl.origin,
   })
@@ -174,7 +193,7 @@ const inspectorBoard = new Proxy(app, {
       if (as !== null && as !== undefined && profile) headers.set('x-board-profile', profile)
       const request = new Request(new URL(path, boardUrl.origin), { ...requestInit, headers })
       const checked = await editBodyGuard(request)
-      return checked instanceof Response ? checked : receipts.gone(checked, await app.fetch(checked), app)
+      return checked instanceof Response ? checked : receipts.gone(checked, await files.fetch(checked), app)
     }
     const value = Reflect.get(target, key, target)
     return typeof value === 'function' ? value.bind(target) : value
@@ -213,7 +232,12 @@ const dbFile = join(dataDir, 'local.db')
 const backupDir = join(dataDir, 'backups')
 let initialBackupAttempted = false
 
-async function backupForToday() {
+let activeBackup, backupTimer, stopping = false
+function backupForToday() {
+  activeBackup ??= work.run(writeBackup).finally(() => { activeBackup = null })
+  return activeBackup
+}
+async function writeBackup() {
   try {
     await stat(dbFile)
   } catch (error) {
@@ -246,9 +270,10 @@ async function backupForToday() {
 }
 
 function scheduleDailyBackup() {
+  if (stopping) return
   const now = new Date()
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
-  const timer = setTimeout(async () => {
+  backupTimer = setTimeout(async () => {
     try {
       await backupForToday()
     } catch {
@@ -256,7 +281,7 @@ function scheduleDailyBackup() {
     }
     scheduleDailyBackup()
   }, next.getTime() - now.getTime())
-  timer.unref()
+  backupTimer.unref()
 }
 scheduleDailyBackup()
 
@@ -326,7 +351,7 @@ async function dispatch(incoming, outgoing, origin) {
   if (mcp && MCP_PATHS.includes(wellKnown)) {
     try {
       const headers = new Headers()
-      for (const name of ['authorization', 'dpop']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
+      for (const name of ['authorization', 'dpop', 'x-board-can']) if (typeof incoming.headers[name] === 'string') headers.set(name, incoming.headers[name])
       const method = incoming.method ?? 'GET'
       const response = await mcp(new Request(new URL(incoming.url, origin), {
         method,
@@ -444,7 +469,7 @@ async function dispatch(incoming, outgoing, origin) {
         reply(403, { error: { code: 'no_person', message: `${identity.handle} is not a configured person` } })
         return
       }
-      reply(200, await ensureShareGrant(app, issuer, sharePeople(await readJson(incoming), caller, people)))
+      reply(200, await shareGroup(sharePeople(await readJson(incoming), caller, people)))
     } catch (error) {
       if (error instanceof ShareError) reply(error.status, { error: { code: error.code, message: error.message } })
       else reply(500, { error: { code: 'internal_error', message: 'internal error' } })
@@ -515,7 +540,7 @@ async function dispatch(incoming, outgoing, origin) {
       ? await inspectorContext.run(request, () => inspect(request))
       : await (async () => {
         const checked = await editBodyGuard(request)
-        return checked instanceof Response ? checked : receipts.gone(checked, await readerGate.fetch(app, checked), app)
+        return checked instanceof Response ? checked : receipts.gone(checked, await files.fetch(checked), app)
       })()
     const responseHeaders = Object.fromEntries(response.headers)
     if (response.status === 401 && protectedBoard && !responseHeaders['www-authenticate'])
@@ -523,7 +548,7 @@ async function dispatch(incoming, outgoing, origin) {
     outgoing.writeHead(response.status, responseHeaders)
     if (response.body) await pipeline(Readable.fromWeb(response.body), outgoing)
     else outgoing.end()
-    void receipts.served(request, response.status, app).catch(() => process.stderr.write('[board] attachment receipt failed\n'))
+    void work.run(() => receipts.served(request, response.status, app)).catch(() => process.stderr.write('[board] attachment receipt failed\n'))
 
     if (!initialBackupAttempted) {
       initialBackupAttempted = true
@@ -542,20 +567,28 @@ async function dispatch(incoming, outgoing, origin) {
   }
 }
 
-if (privateContext) {
-  await startPrivateListener({ env: process.env, app, gate: readerGate, deviceAuth: privateDeviceAuth, origin: boardUrl.origin, context: privateContext })
-}
-const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) => dispatch(incoming, outgoing, boardUrl.origin))
+// The response socket can finish before its receipt or first backup is queued.
+const requests = pendingWork()
+const server = createServer({ maxHeaderSize: 16 * 1024 }, (incoming, outgoing) => {
+  void requests.run(() => dispatch(incoming, outgoing, boardUrl.origin)).catch(() => {
+    if (!outgoing.headersSent) outgoing.writeHead(500)
+    outgoing.end()
+  })
+})
 server.listen(port, '0.0.0.0')
 
-let closing = false
-async function close() {
-  if (closing) return
-  closing = true
-  server.close(async () => {
-    await backend.close().catch(() => {})
-    process.exit(0)
-  })
+const close = closeBoard({
+  server, files, postLedger, backend, observations, history, membership, projection,
+  drain: async () => {
+    try { await requests.drain() } finally { await work.drain() }
+  },
+  exit: code => process.exit(code), log: message => console.error(message),
+})
+function stop() {
+  stopping = true
+  clearTimeout(backupTimer)
+  clearInterval(cleanupTimer)
+  return close()
 }
-process.once('SIGINT', close)
-process.once('SIGTERM', close)
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)

@@ -1,4 +1,19 @@
+---
+wiki_contract: WIKI-CONTRACT-v1
+id: TECH-BOARD-OBJETIVOS
+kind: technical
+status: draft
+title: "Lectura acotada de objetivos"
+---
 # Lectura acotada de objetivos
+
+## Resumen
+
+La lectura de objetivos debe recorrer páginas incluso cuando el filtro no devuelve notas.
+
+## Mapa de componentes
+
+Consumidor → `objectives.list` → página nativa → filtro de alcance. El cursor procede de la página original.
 
 `objectives.list` empieza en `after=0` y filtra notas vivas `kind=note`, `intake=scope` de cada página nativa del canal, en orden cronológico. La continuación pertenece a la página **sin filtrar**: incluso una página filtrada vacía puede tener otra. `more` indica que la página nativa está llena; tras una página llena se debe leer otra, también cuando esta última resulte vacía. Si el cursor no avanza se informa de error. Esto depende del contrato del backend local A2; no implica compatibilidad con otros backends.
 

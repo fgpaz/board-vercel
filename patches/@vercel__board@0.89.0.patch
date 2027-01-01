@@ -1,0 +1,9 @@
+diff --git a/dist/index.node.mjs b/dist/index.node.mjs
+index 5eb8a880e8bde06f20c87fc6ed579075ca47bd14..5ea19e86b3390938f1a3420b5bb0199835a030e5 100644
+--- a/dist/index.node.mjs
++++ b/dist/index.node.mjs
+@@ -4,3 +4,4 @@ import { t as DroppedError } from "./middleware-LdgsBJdD.mjs";
+ import { n as createTasksInChunks, t as TasksInChunksError } from "./exports-BeZ6LBsr.mjs";
+ import { n as listBoards, t as board } from "./server-C-ek78wG.mjs";
+ export { BoardError, DroppedError, HttpError, TasksInChunksError, block, board, createTasksInChunks, duration, listBoards };
++export { v as markVerified } from './auth-97SBRH7q.mjs';

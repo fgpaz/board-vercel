@@ -3,14 +3,15 @@ import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
 import net from 'node:net'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose'
+import { readdirSync as listCold } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { BOARD_OPERATIONS } from '../src/board-operations.mjs'
+import { MCP_OPERATIONS } from '../src/board-operations.mjs'
 import { boardTools } from '../src/mcp.mjs'
 
 const ORIGIN = 'https://board.contedi.com'
@@ -111,18 +112,19 @@ function photoBody(nowMs = Date.now()) {
 // Synthetic issuer, keys, people and data: the real server process on loopback, nothing else.
 const ENDPOINT = '/api/board/mcp'
 
-async function startBoard(t) {
+async function startBoard(t, restoreFrom, matches=false) {
   const jwks = await startJwks()
   t.after(() => jwks.close())
   const dir = await mkdtemp(join(tmpdir(), 'board-receiver-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
+  if (restoreFrom) await cp(restoreFrom, join(dir,'data'), {recursive:true})
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
   const preload = join(dir, 'jwks-redirect.mjs')
   await writeFile(preload, `const original = globalThis.fetch
 globalThis.fetch = (input, init) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-  if (url === '${ISSUER}/jwks') return original(process.env.TEST_JWKS_REDIRECT, init)
+  if (url === '${ISSUER}/jwks' || url === '${ACCESS_ISSUER}/cdn-cgi/access/certs') return original(process.env.TEST_JWKS_REDIRECT, init)
   return original(input, init)
 }
 `)
@@ -133,6 +135,7 @@ globalThis.fetch = (input, init) => {
       ...process.env,
       PORT: String(port),
       BOARD_URL: ORIGIN,
+      BOARD_TEST_OBSERVATIONS: 'on',
       BOARD_DATA_DIR: join(dir, 'data'),
       CLOUDFLARE_ACCESS_TEAM_DOMAIN: ACCESS_ISSUER,
       CLOUDFLARE_ACCESS_AUD: 'human-aud',
@@ -158,17 +161,20 @@ globalThis.fetch = (input, init) => {
       BOARD_CAVERNA_API_CLIENT_ID: 'caverna-executor',
       BOARD_CAVERNA_PERSON_BINDINGS: 'access_sub_1=alice,access_sub_2=bob',
       TEST_JWKS_REDIRECT: jwks.url,
+      BOARD_TEST_MATCHES:matches?'on':'off',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let stderr = ''
   child.stderr.on('data', (chunk) => { stderr += chunk })
-  t.after(async () => {
-    if (!child.killed) {
+  const stop = async () => {
+    if (!child.killed && child.exitCode === null) {
+      const end = new Promise(resolve => child.once('exit', (code,signal) => resolve({code,signal})))
       child.kill('SIGTERM')
-      await new Promise((resolve) => child.once('exit', resolve))
+      assert.deepEqual(await end, {code:0,signal:null}, 'server must complete a clean shutdown')
     }
-  })
+  }
+  t.after(stop)
 
   let healthy = false
   for (let i = 0; i < 100; i++) {
@@ -181,6 +187,7 @@ globalThis.fetch = (input, init) => {
   }
   assert.equal(healthy, true, `server did not become healthy: ${stderr}`)
 
+  if (restoreFrom) return {base,dir,stop}
   // Seed custody through the real membership photo receiver with its own service token + DPoP.
   const photoToken = await signToken({
     aud: PHOTO_DESTINATION, clientId: PHOTO_CLIENT, sub: PHOTO_SUB,
@@ -198,8 +205,41 @@ globalThis.fetch = (input, init) => {
   })
   assert.equal(seeded.status, 200, await seeded.clone().text())
 
-  return { base, dir }
+  return { base, dir, stop }
 }
+
+test('MCP: restore cold volume, fresh session sees original task and posting ledger',async t=>{
+  const before=await startBoard(t)
+  const post={channel:'bots/alice',id:'recover-one',text:'recover from reply loss'}
+  const {message}=await ok(before.base,'board_post',post)
+  const root=(await ok(before.base,'board_task_create',{channel:post.channel,text:'review',id:'review-1'})).task.id
+  await ok(before.base,'board_post',{re:root,id:'review-2',text:'current review',labels:{card:'v1',goal:'12,117'}})
+  await ok(before.base,'board_task_block',{id:root,reason:'waiting for decision'})
+  await before.stop()
+  const cold=join(before.dir,'data')
+  const names=listCold(cold,{recursive:true})
+  assert.deepEqual(names.filter(name=>/-(wal|shm|journal)$/.test(name)),[])
+  for(const filename of ['local.db','mcp-posts.sqlite','mcp-test-events.sqlite']){
+    const db=new DatabaseSync(pathToFileURL(join(cold,filename)).href+'?immutable=1',{readOnly:true})
+    try {assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok')}
+    finally {db.close()}
+  }
+  assert.deepEqual(listCold(cold,{recursive:true}),names)
+  const after=await startBoard(t,join(before.dir,'data'))
+  const recovered=await ok(after.base,'board_work_context',{id:root})
+  assert.equal(recovered.cause,'waiting for decision')
+  assert.equal(recovered.card.text,'current review')
+  assert.equal(recovered.state,'blocked')
+  assert.equal((await ok(after.base,'board_post_status',{id:post.id})).message.id,message.id)
+  assert.equal((await ok(after.base,'board_post',post)).message.id,message.id)
+  const refused=await call(after.base,'board_post',{...post,text:'wrong retry'})
+  assert.match(refused.result.content[0].text,/409/)
+  const list=await ok(after.base,'board_messages',{channel:post.channel})
+  assert.equal(list.messages.filter(m=>m.text===post.text).length,1)
+  const denied=await call(after.base,'board_work_context',{id:root},{sub:'u_2'})
+  assert.equal(denied.result.isError,true)
+  assert.doesNotMatch(JSON.stringify(denied),/current review|waiting for decision/)
+})
 
 function photo(revision, members) {
   const body = JSON.parse(photoBody().toString())
@@ -244,6 +284,61 @@ async function ok(base, name, args, options) {
   return answer.result.structuredContent
 }
 
+test('An existing Access watcher and its Caverna owner share one lease and one acknowledgment', async (t) => {
+  const { base,dir } = await startBoard(t,undefined,true)
+  const assertion = await new SignJWT({ email: 'alice@example.com' })
+    .setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(ACCESS_ISSUER).setAudience('human-aud')
+    .setSubject('access_sub_1').setIssuedAt().setExpirationTime('3m').sign(tokenKeys.privateKey)
+  const registered = await fetch(base + '/api/board/watchers', {
+    method: 'POST', headers: { 'cf-access-jwt-assertion': assertion, 'content-type': 'application/json' },
+    body: JSON.stringify({ watch: { notice: { tail: 'babel' } } }),
+  })
+  assert.equal(registered.status, 200, await registered.text())
+  await ok(base, 'board_post', { channel: 'babel', text: 'notice for alice', id:'fixture-notice' }, { sub: 'u_2' })
+  assert.match((await call(base,'matches',{}, {scope:'board:read'})).error.message,/insufficient_scope/)
+  const narrowed = { headers: { 'x-board-can': 'babel=read' } }
+  assert.match((await call(base, 'matches', {}, narrowed)).error.message, /narrowed/)
+  const { matches } = await ok(base, 'matches', { query: { limit: 1, wait: 3 } })
+  assert.equal(matches.length, 1)
+  const [match] = matches
+  assert.equal(match.event.message.text, 'notice for alice')
+  const {matchWindow}=await import('../src/match-window.mjs')
+  const data=join(dir,'data')
+  assert.ok(match.lease_remaining_ms>0)
+  const me=await (await fetch(base+'/api/board/me',{headers:{'cf-access-jwt-assertion':assertion}})).json()
+  assert.match(me.principal,/^oidc:[^:]+:alice$/)
+  assert.throws(()=>matchWindow(data,me.principal.replace(/alice$/,'bob'),[match]),/unavailable/)
+  assert.equal(matchWindow(data,me.principal,[match],()=>Number.MAX_SAFE_INTEGER)[0].lease_remaining_ms,0)
+  assert.deepEqual(await ok(base, 'matches', {}), { matches: [] })
+  const args = { path: { id: match.id }, body: { lease: match.lease }, contentType: 'application/json' }
+  assert.match((await call(base, 'ack', args, narrowed)).error.message, /narrowed/)
+  const foreign = await call(base, 'ack', args, { sub: 'u_2' })
+  assert.match(foreign.result.content[0].text, /no_match/)
+  assert.deepEqual(await ok(base, 'ack', args), { ok: true })
+  assert.throws(()=>matchWindow(data,me.principal,[match]),/unavailable/)
+  const duplicate = await call(base, 'ack', args)
+  assert.match(duplicate.result.content[0].text, /ack_consumed|no_match/)
+  assert.deepEqual(await ok(base, 'matches', {}), { matches: [] })
+})
+
+test('M6: one observation per dispatch without content or personal identifiers',async t=>{
+  const {base,dir}=await startBoard(t)
+  const {task}=await ok(base,'board_task_create',{channel:'babel',text:'not in analytics'})
+  await ok(base,'board_work_context',{id:task.id})
+  await call(base,'board_post',{id:'private-key',text:'secret content',channel:'babel'},{scope:'board:read'})
+  await call(base,'unknown-private-tool')
+  const db = new DatabaseSync(join(dir,'data','mcp-test-events.sqlite'),{readOnly:true})
+  try{
+    const events=db.prepare('SELECT event FROM observations ORDER BY rowid').all().map(row=>JSON.parse(row.event))
+    assert.deepEqual(events.map(e=>[e.tool,e.result]),[
+      ['board_task_create','ok'],['board_work_context','ok'],['board_post','denied'],['other','invalid'],
+    ])
+    assert.equal(new Set(events.map(e=>e.event_id)).size,4)
+    assert.doesNotMatch(JSON.stringify(events),/alice|private-key|secret content|not in analytics|unknown-private-tool/)
+    assert.ok(events.every(e=>e.traffic==='test'))
+  } finally {db.close()}
+})
+
 /** Every row of every table, to show that a denied call changed nothing. */
 function rows(dir, only) {
   const db = new DatabaseSync(join(dir, 'data', 'local.db'), { readOnly: true })
@@ -260,12 +355,12 @@ const occurrences = (text, needle) => text.split(needle).length - 1
 
 test('AC-01: the published tools are the routes a person token is served, and each runs', async (t) => {
   const { base } = await startBoard(t)
-  const served = BOARD_OPERATIONS.filter((op) => op.lanes.includes('person'))
+  const served = MCP_OPERATIONS
   const list = async (options) => (await rpc(base, 'tools/list', {}, options)).json.result.tools
   const tools = await list()
   assert.deepEqual(tools.map((tool) => tool.name), boardTools().map((tool) => tool.name))
   assert.deepEqual(
-    boardTools().filter((tool) => !tool.taskCard).map((tool) => `${tool.method} ${tool.path} ${tool.write}`),
+    boardTools().filter((tool) => !tool.taskCard && !tool.related).map((tool) => `${tool.method} ${tool.path} ${tool.write}`),
     served.map((op) => `${op.method} ${op.path} ${op.scope === 'board:write'}`),
   )
   for (const [index, tool] of tools.entries()) {
@@ -284,6 +379,18 @@ test('AC-01: the published tools are the routes a person token is served, and ea
   const posted = await run('board_post', { channel: 'babel', text: 'synthetic', idempotencyKey: 'k-ac01' })
   const id = posted.message?.id ?? posted.id
   await run('board_me')
+  await run('board_inbox_follow', { thread: id })
+  const follows = await run('board_inbox_follows', {})
+  assert.ok(follows.follows.some((entry) => entry.thread === id))
+  await run('board_inbox_add', { id })
+  const snapshot = await run('board_inbox', {})
+  await run('board_inbox_mark', { id, unread: true })
+  const changes = await run('board_inbox_events', { after: snapshot.cursor, wait: 0 })
+  assert.ok(changes.events.some((entry) => entry.type === 'inbox.item'))
+  await run('board_inbox_snooze', { id, until: new Date(Date.now() + 60000).toISOString() })
+  await run('board_inbox_snooze', { id, until: null })
+  await run('board_inbox_remove', { id })
+  await run('board_inbox_unfollow', { thread: id })
   await run('board_channels', { limit: 5 })
   await run('board_actors')
   await run('board_messages', { channel: 'babel', limit: 5 })
@@ -296,6 +403,12 @@ test('AC-01: the published tools are the routes a person token is served, and ea
   const task = (await run('board_task_create', { channel: 'babel', text: 'synthetic task' })).task.id
   await run('board_tasks', { channel: 'babel' })
   await run('board_task', { id: task })
+  await run('board_work_context', { id: task })
+  await run('board_post',{re:task,text:'explicit relation',labels:{goal:'117,12'},id:'compound'})
+  const match=await run('board_find_related',{channel:'babel',goal:'12'})
+  assert.ok(match.items.some(m=>m.id===task))
+  const miss=await run('board_find_related',{channel:'babel',goal:'17'})
+  assert.equal(miss.items.some(m=>m.id===task),false)
   const claim = async () => {
     const { epoch, token } = (await run('board_task_claim', { id: task, lease: 60 })).claim
     return { id: task, epoch, token }
@@ -307,6 +420,39 @@ test('AC-01: the published tools are the routes a person token is served, and ea
   await run('board_task_complete', { ...proof, result: 'done' })
   const other = (await ok(base, 'board_task_create', { channel: 'babel', text: 'to block' })).task.id
   await run('board_task_block', { id: other, reason: 'synthetic hold' })
+  await run('board_schemas')
+  assert.equal((await call(base,'board_schema',{id:'missing-schema'})).error.code,-32602)
+  const absentSchema = await call(base, 'board_schema', { id: 'missing-schema@1' })
+  used.add('board_schema')
+  assert.match(absentSchema.result.content[0].text, /HTTP (400|404)/)
+  await run('board_channel_create', { path: 'bots/alice/ensayo' })
+  const own = (await run('board_post', { id: 'mutable', channel: 'bots/alice/ensayo', text: 'first' })).message.id
+  const {message:initial} = await run('board_thread',{id:own})
+  assert.equal((await call(base,'board_edit',{id:own,text:'second'})).error.code,-32602)
+  await run('board_edit', { id: own, text: 'second', revision:initial.revision })
+  assert.equal((await call(base,'board_edit',{id:own,text:'stale',revision:initial.revision})).result.isError,true)
+  await run('board_react', { id: own, emoji: 'check' })
+  await run('board_react', { id: own, emoji: 'check', remove: true })
+  await run('board_typing', { id: own, status: 'editing' })
+  await run('board_typing_list', { channel: 'bots/alice/ensayo', wait: 0 })
+  await run('board_events', { channel: 'bots/alice/ensayo', last: 2 })
+  const {schedule} = await run('board_schedule', {channel:'bots/alice/ensayo', text:'later', every:'1h'})
+  await run('board_schedules', {channel:'bots/alice/ensayo'})
+  await run('board_schedule_update', {id:schedule.id, every:'2h'})
+  await run('board_schedule_cancel', {id:schedule.id})
+  await run('board_delete', {id:own})
+  const {tasks} = await run('board_tasks_batch', {channel:'bots/alice/ensayo',id:'two',tasks:[{text:'a'},{text:'b'}]})
+  await run('board_tasks_batch_status', {id:'two'})
+  const leaf = tasks[0].id
+  await run('board_task_assign', {id:leaf,for:null})
+  await run('board_task_needs', {id:leaf,needs:[tasks[1].id]})
+  await run('board_task_needs', {id:leaf,needs:[]})
+  await run('board_task_block', {id:leaf,reason:'hold'})
+  await run('board_task_unblock', {id:leaf})
+  const next = await run('board_task_claim_ready', {channel:'bots/alice/ensayo',wait:0})
+  await run('board_task_fail', {id:next.task.id,epoch:next.claim.epoch,token:next.claim.token,reason:'example'})
+  await run('board_task_reopen', {id:next.task.id})
+  await run('board_task_cancel', {id:next.task.id,reason:'done'})
   assert.deepEqual([...used].sort(), boardTools().map((tool) => tool.name).sort())
   assert.equal((await call(base, 'board_tasks', { channel: 'babel', nope: 1 })).error.code, -32602)
 })
@@ -317,7 +463,7 @@ test('AC-02: one task read gives current card, revision and state, past the firs
   const first = await ok(base, 'board_task', { id })
   assert.deepEqual(first.card, { id, text: 'root card' })
   assert.equal(first.state, 'ready')
-  const reply = async (text, labels) => ok(base, 'board_post', { re: id, text, ...(labels ? { labels } : {}) })
+  const reply = async (text, labels) => ok(base, 'board_post', { re: id, id: crypto.randomUUID(), text, ...(labels ? { labels } : {}) })
   await reply('old card', { card: 'v1' })
   for (let i = 0; i < 52; i++) await reply(`note ${i}`)
   const made = await reply('new card', { card: 'v2' })
@@ -336,6 +482,18 @@ test('AC-02: one task read gives current card, revision and state, past the firs
   assert.equal(typeof read.revision, 'number')
   assert.equal(read.revision, stored.revision)
   assert.equal(read.state, 'claimed')
+  await reply('Approved in the design only', {kind:'decision',goal:'1,12'})
+  await reply('Do not restart', {kind:'reply'})
+  await reply('Restart is feasible')
+  const snapshot=await ok(base,'board_work_context',{id})
+  assert.deepEqual(snapshot.card,read.card)
+  assert.equal(snapshot.state,'claimed')
+  assert.equal(snapshot.claim.actor.endsWith(':alice'),true)
+  assert.equal(snapshot.next,null)
+  assert.equal(snapshot.decisions.length,1)
+  assert.equal(snapshot.answers.at(-1).text,'Do not restart')
+  assert.equal(snapshot.references.at(-1).goal,'1,12')
+  assert.equal(Object.hasOwn(snapshot.claim,'token'),false)
   const notTask = await call(base, 'board_task', { id: cardId })
   assert.equal(notTask.result.isError, true)
   assert.doesNotMatch(JSON.stringify(notTask), /card|root/)
@@ -348,7 +506,9 @@ test('AC-03: a repeated write has one effect', async (t) => {
   const again = await call(base, 'board_post', post)
   const idOf = (answer) => answer.result.structuredContent.message?.id ?? answer.result.structuredContent.id
   assert.deepEqual([idOf(b), idOf(again)], [idOf(a), idOf(a)])
-  assert.deepEqual(again.result._meta, { idempotencyKey: 'k-ac03' })
+  assert.deepEqual(again.result._meta, { id: 'k-ac03' })
+  assert.equal(idOf(await call(base, 'board_post', { channel: post.channel, text: post.text, ...again.result._meta })), idOf(a))
+  assert.equal((await call(base, 'board_post', { channel: post.channel, text: post.text })).error.code, -32602)
   const reused = await call(base, 'board_post', { ...post, text: 'another content' })
   assert.match(reused.result.content[0].text, /409.*idempotency_key_reused/s)
 
@@ -376,7 +536,29 @@ test('AC-04: a read token, a foreign channel or a removed member shows and chang
   const openId = (await ok(base, 'board_task_create', { channel: 'babel', text: 'open task' })).task.id
   const proof = { epoch: 1, token: 'x'.repeat(43) }
   const writes = (target) => [
-    ['board_post', { re: target, text: 'denied-write' }],
+    ['board_channel_create', {path:'bots/alice/hidden'}],
+    ['board_edit', {id:target,text:'no',revision:1}],
+    ['board_delete', {id:target}],
+    ['board_react', {id:target,emoji:'check'}],
+    ['board_typing', {id:target}],
+    ['board_schedule', {re:target,text:'no',in:'1h'}],
+    ['board_schedule_cancel', {id:'s999'}],
+    ['board_schedule_update', {id:'s999',every:'1h'}],
+    ['board_task_assign', {id:target,for:null}],
+    ['board_task_needs', {id:target,needs:[]}],
+    ['board_task_claim_ready', {channel:'bots/alice',wait:0}],
+    ['board_tasks_batch', {channel:'bots/alice',id:'no-batch',tasks:[{text:'no'}]}],
+    ['board_task_fail', {id:target,...proof,reason:'no'}],
+    ['board_task_unblock', {id:target}],
+    ['board_task_reopen', {id:target}],
+    ['board_task_cancel', {id:target,reason:'no'}],
+    ['board_inbox_add', { id: target }],
+    ['board_inbox_remove', { id: target }],
+    ['board_inbox_snooze', { id: target, until: null }],
+    ['board_inbox_mark', { id: target }],
+    ['board_inbox_follow', { thread: target }],
+    ['board_inbox_unfollow', { thread: target }],
+    ['board_post', { id: 'denied-reply', re: target, text: 'denied-write' }],
     ['board_label', { id: target, set: { probe: 'denied' } }],
     ['board_task_create', { re: target }],
     ['board_task_claim', { id: target }],
@@ -403,6 +585,8 @@ test('AC-04: a read token, a foreign channel or a removed member shows and chang
   for (const [name, args] of [
     ['board_thread', { id: secretId }],
     ['board_task', { id: taskId }],
+    ['board_work_context', { id: taskId }],
+    ['board_find_related',{channel:'bots/alice',text:'alice-private'}],
     ['board_post_status', { id: 'k-secret' }],
     ['board_messages', { channel: 'bots/alice' }],
     ['board_threads', { channel: 'bots/alice' }],
@@ -411,7 +595,7 @@ test('AC-04: a read token, a foreign channel or a removed member shows and chang
     ['board_tasks', {}],
     ['board_channels', {}],
     ...writes(taskId),
-    ['board_post', { channel: 'bots/alice', text: 'denied-write' }],
+    ['board_post', { id: 'denied-root', channel: 'bots/alice', text: 'denied-write' }],
     ['board_task_create', { channel: 'bots/alice', text: 'denied-write' }],
   ]) {
     const answer = await call(base, name, args, bob)

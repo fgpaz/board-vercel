@@ -79,7 +79,8 @@ async function acknowledgements(app, message, names) {
     for (const actor of actors ?? []) ids.add(String(actor))
   }
   if (ids.size === 0) return new Map()
-  const views = await app.actors({ id: [...ids] }).catch(() => [])
+  const page = await app.actors({ id: [...ids] }).catch(() => [])
+  const views = Array.isArray(page) ? page : page.actors
   const found = new Map()
   for (const actor of views ?? []) {
     const person = verifiedPerson(actor, names)

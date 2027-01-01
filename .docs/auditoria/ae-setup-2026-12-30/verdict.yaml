@@ -1,0 +1,22 @@
+route: ae-setup
+setup_status: current
+target: /mnt/datos/t3/home/worktrees/board-vercel/t3-c90becad-c8c5a479feb4cc60
+head: b7cbefa60cb18398e1dfe65a3a0454ebe9d59f3c
+kernel_sha: 6da93630d231e6a6062f855a30886cc7f5425b1b
+kernel_freshness: fresh
+layer: kernel_v2
+preflight: PASS
+revalidation: PASS
+twins: rendered_and_match_kernel
+deprecations_active: 0
+wiki_doctor_missing: [scope, outcome, architecture, flow, requirement, test_plan]
+governance_traits: reason_contract_reconciled
+ae_work: invoked_for_installation_not_completed
+guard_installation: not_attempted
+guard_existing_receipt: .ae-pre-push-projection.json
+guard_existing_receipt_source: fgpaz/claude-skills
+guard_existing_receipt_verified_current: true
+guard_source_commit: fea5ca5e5cb92e549c20743d0c1163da3bfe6f46
+guard_detection: current
+guard_detection_evidence: Pinned source blobs, local receipt, target policy, remote identity, and projected artifacts agree.
+next_action: Parent continues the AE work and acceptance cycle; preserve the existing canonical guard.

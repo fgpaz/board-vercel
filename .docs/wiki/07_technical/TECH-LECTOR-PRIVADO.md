@@ -21,6 +21,14 @@ links:
 ---
 # Lector privado revocable de Board para Executor
 
+## Resumen
+
+El lector privado necesita una concesión específica y vigente durante toda la respuesta.
+
+## Mapa de componentes
+
+Executor → listener mTLS → validación de dispositivo → control de canal y generación. El ensayo de identidades separadas no activa el servicio.
+
 ## Contrato
 
 Board expone un lector de servicio para el consumidor de Events de Executor sin abrir rutas públicas, sin suplantar personas ni instalaciones y sin habilitar tráfico por reloj. El contrato de referencia es la ficha Board #33705 y el recibo de Executor #36913 (receptor `executor-host serve`, puente `native/private_board.go`, versión PR 61 `c403ffd2`, retiro exacto por variables, revocación Caverna, grant/fila Board, material local y commit). La prueba de red/plataforma #35847 quedó descartada según #36922; la parte de Instalación #27215/#28834 sigue pendiente para AC-05.

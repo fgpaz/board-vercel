@@ -11,7 +11,7 @@
     "test:projection": "node projection-bank/runner.mjs"
   },
   "dependencies": {
-    "@vercel/board": "workspace:*",
+    "@vercel/board": "0.89.0",
     "ajv": "^8.17.1",
     "ajv-formats": "2.1.1",
     "jose": "^6.2.12"

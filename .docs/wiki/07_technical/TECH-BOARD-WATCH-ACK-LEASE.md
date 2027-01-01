@@ -19,6 +19,14 @@ links:
 ---
 # Ack y vencimiento del lease de watchers registrados
 
+## Resumen
+
+El tiempo disponible para entregar no se deduce del momento en que el cliente recibe el aviso.
+
+## Mapa de componentes
+
+Registro de cola → plazo de reserva → consumidor → confirmación. El paquete oficial 0.89.0 no envía el plazo restante; la variante aislada lo coteja en `match-window.mjs` antes de responder.
+
 Board escribe en el log el final del lease al entregar la coincidencia (`watch.leased` con `until`). La respuesta de `GET /watchers/matches` publica `lease_remaining_ms`: los milisegundos que quedan de ese final, contados al responder, nunca negativos. No se publica el epoch ni se decide por él: la decisión compara el `until` persistido con el reloj del servidor. Una superficie que entrega coincidencias a través de otra API que no guarda ese final lo omite.
 
 El lease vence en `until`. Un `POST /watchers/matches/:id/ack` con el lease vigente en ese instante o después responde 409 `ack_grant_expired` y no escribe: la coincidencia vuelve a entregarse. Si un pull posterior reemplazó el lease, el ack del lease viejo conserva 409 `stale_lease`. Un identificador desconocido o de otra cola conserva 404 `no_match`.

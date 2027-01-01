@@ -10,8 +10,10 @@ traits:
   has_ui:
     reason: "El servidor del fork sirve el inspector de Board en `/inspect` y redirige ahí a quien abre la dirección del board en un navegador."
     ui_roots: [packages/board/src/inspect/]
-  stores_data: "El backend local guarda el board, los adjuntos y los snapshots diarios de SQLite en el volumen `/data`."
-  exposes_api: "El servidor publica rutas HTTP, incluido `/openapi.json`, y la CLI de Board consume el protocolo del daemon."
+  stores_data:
+    reason: "El backend local guarda el board, los adjuntos y los snapshots diarios de SQLite en el volumen `/data`."
+  exposes_api:
+    reason: "El servidor publica rutas HTTP, incluido `/openapi.json`, y la CLI de Board consume el protocolo del daemon."
 layer_exceptions: []
 ---
 # Gobierno documental de board-vercel
@@ -28,6 +30,6 @@ La documentación canónica del repositorio vive en esta wiki. El [README de Bab
 
 ## Estado de las capas
 
-Esta entrada existe para que la wiki tenga raíz gobernada. Las capas centrales `01_scope`, `02_outcomes`, `03_architecture` (con `rf-dp-coupling.md`), `04_flows`, `05_requirements`, `06_tests` y las derivadas de los rasgos —`05_requirements/data-model`, `07_technical/db/`, `07_technical/contracts/`, `10_ux/journeys/`, `10_ux/modules/`, `DESIGN.md` y `PRODUCT.md`— todavía no existen, y no se rellenan con fichas sin evidencia. Su autoría corresponde a la skill dueña de cada capa.
+El alcance, los seis resultados, la arquitectura, los flujos, requisitos, pruebas y recorridos están en revisión. La presencia de un borrador no lo convierte en contrato activo ni demuestra publicación. `PRODUCT.md` recoge contexto del producto. Siguen pendientes el acoplamiento generado, la cobertura de componentes, modelo de datos, contratos, operación de almacenamiento, módulos de interfaz y validación de diseño. La fuente de cada decisión y el estado de cada capa prevalecen sobre el recuento de documentos.
 
 `layer_exceptions` está vacío a propósito: ninguna capa se da por no aplicable sin una razón y una autorización registradas.

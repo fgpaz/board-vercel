@@ -1,4 +1,19 @@
+---
+wiki_contract: WIKI-CONTRACT-v1
+id: TECH-BOARD-INVENTARIO-RECEPTOR-CAVERNA
+kind: technical
+status: draft
+title: "Inventario del receptor Caverna de Board"
+---
 # Inventario del receptor Caverna de Board
+
+## Resumen
+
+El inventario distingue rutas declaradas y operaciones realmente autorizadas.
+
+## Mapa de componentes
+
+Tabla de rutas → receptor Caverna → controlador de Board. El ingreso exterior tiene su propia lista y requiere comprobación aparte.
 
 Corte estático: commit base `7a9d92c54c4a1c9c23015f9be6d61f29c03e1f93`. Fuente exhaustiva: tabla `routes` de `packages/board/src/api/routes.ts`, comparada por método y ruta con `BOARD_OPERATIONS` y `boardOperationScope` de `apps/babel-board/src/board-operations.mjs`. Rutas relativas a `/api/board`; `{id}` y otros parámetros equivalen a `:id` en la fuente. Una fila representa un par método+ruta, no sólo una URL.
 

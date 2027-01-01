@@ -133,7 +133,7 @@ function accessMembershipRoute({ dir, tenant, project, epoch, teamDomain, audien
     } catch { return reply(400, { error: 'rejected' }) }
   }
   // The receiver keeps its one write; the notices mount shares only the read face.
-  return { receive, readers: custody.readers }
+  return { receive, readers: custody.readers, close: custody.close }
 }
 
 /**
@@ -216,7 +216,7 @@ function cavernaMembershipRoute({ dir, tenant, project, epoch, origin, caverna, 
     } catch { return reply(400, { error: 'rejected' }) }
   }
   // The receiver keeps its one write; the notices mount shares only the read face.
-  return { receive, readers: custody.readers }
+  return { receive, readers: custody.readers, close: custody.close }
 }
 
 export function membershipRoute(options) {

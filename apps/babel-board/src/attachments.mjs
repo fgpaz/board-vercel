@@ -49,6 +49,7 @@ function mentioned(text) {
  */
 export function attachmentReceipts({
   dataDir,
+  directFiles = null,
   maxAge = maxAgeDays(process.env.BOARD_ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60 * 1000,
   directMaxAge = directMaxAgeDays(process.env.BOARD_DIRECT_ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60 * 1000,
 }) {
@@ -80,6 +81,7 @@ export function attachmentReceipts({
 
   /** Whether the file came through a direct upload: only those keep the newer, longer rule. */
   const direct = async (id) => {
+    if (directFiles?.metadata(id)) return true
     try {
       return JSON.parse(await readFile(join(filesDir, `${id}.json`), 'utf8'))?.direct === true
     } catch {
@@ -112,6 +114,7 @@ export function attachmentReceipts({
     const messages = carriers(id)
     if (messages.some((message) => !message.channel.startsWith(SHARED))) return false
     for (const name of [id, `${id}.type`, `${id}.json`, `${id}.json.type`]) await rm(join(filesDir, name), { force: true })
+    await directFiles?.remove(id)
     log(`removed ${id} (${why})`)
     const key = why === 'expired' ? 'expired' : 'received'
     for (const message of messages) {
@@ -127,7 +130,7 @@ export function attachmentReceipts({
    */
   async function gone(request, response, app) {
     if (request.method !== 'GET' || response.status !== 404) return response
-    const id = new URL(request.url).pathname.match(DOWNLOAD)?.[1]
+    const id = new URL(request.url).pathname.replace(/^\/api\/board\//, '/').match(DOWNLOAD)?.[1]
     if (!id || (await stored(id))) return response
     for (const message of carriers(id)) {
       if (!message.channel.startsWith(SHARED)) continue
@@ -148,7 +151,7 @@ export function attachmentReceipts({
   /** A download through the API, sent whole: received when the caller isn't the author of a shared message carrying it. */
   async function served(request, status, app) {
     if (request.method !== 'GET' || status !== 200) return
-    const id = new URL(request.url).pathname.match(DOWNLOAD)?.[1]
+    const id = new URL(request.url).pathname.replace(/^\/api\/board\//, '/').match(DOWNLOAD)?.[1]
     if (!id) return
     const shared = carriers(id).filter((message) => message.channel.startsWith(SHARED))
     if (shared.length === 0) return
@@ -217,7 +220,8 @@ export function attachmentReceipts({
         pending.push(file)
       }
       if (!pending.length) continue
-      const [view] = await app.actors({ id: [message.by.actor] }).catch(() => [])
+      const page = await app.actors({ id: [message.by.actor] }).catch(() => [])
+      const [view] = Array.isArray(page) ? page : page.actors
       const author = view?.handle ?? message.by.actor
       const who = (await recipients(app, { ...message, author: view })).join(', ')
       const files = pending.map((file) => file.name).join(', ')

@@ -1,119 +1,50 @@
 # CLAUDE.md — board-vercel Agentic Engineering Policy
 
-## Checkout ownership
-
-One writer per repo, short branch in the normal checkout; a second job waits or joins. Parallelism is between repos. Each step ends with commit and push. Agents never create worktrees: only the launcher creates and registers an exception in botsd. Only the botsd reaper deletes registered worktrees. For unregistered worktrees and branch refs, see **Durable completion authority**. Lane briefs use the kernel's `canon/AE-BRIEF-TEMPLATE.md` without hand-copied rules.
-
 > **Authority**: .docs/wiki/00_governance.md + AE-KERNEL-V2.md. **Language**: English. L0 operating policy for board-vercel.
 
 ## North Star Cycle
 
-Wiki is the only source of truth.
+The repo wiki is the only source of truth. Never rewrite code that already works, and add no new unit tests.
 
-Do not rewrite code that already works or add unit tests beyond the protected goal-phase, setup-classifier, FINAL_VERIFY, and preflight contract tests.
-
-1. **Context** — **ae-context** at goal start: wiki anchor, architecture decisions, bounded mi-lsp slice (`mi-lsp nav intent "<goal>"` then exact `continuation.next` / `expansions[].command`). When `has_ui` and the slice touches `ui_roots`, read `PRODUCT.md`, `DESIGN.md`, and bounded UJ/UXM; run **impeccable context** once.
-2. **Build** — gate-free; implement all goal code/docs (no per-lane C2). Lanes are not completion.
-3. **IMPLEMENTATION_COMPLETE** — parent only, when `implementation_frontier` is green and writers are idle.
-4. **Verify once** — single FINAL_VERIFY; FAST uses collapsed `verify_packet`. When `has_ui` and the diff touches `ui_roots`, run **impeccable audit** once on changed surfaces.
-5. **Wiki close** — close drift under WIKI-CONTRACT-v1 paths (`01_scope.md`, `02_outcomes/`, `03_architecture.md`, `04_flows/`, `05_requirements/`, `06_tests/`, `07_technical/`, `10_ux/` when `has_ui`). **ae-wiki-close** in BUILDING when behavior changed; **ae-trace** → **ae-audit** when needed. Skip mechanical no-wiki-impact diffs. **Readiness** = RS `draft`→`active`. **Conformidad** = AE closure packet, not wiki.
-6. **Full cycle** — run the **Completion checklist** under **Durable completion authority** → **ps-wiki-aprendizaje** or `skipped_fast`. Next session: **ae-context** reentry.
+1. **Context** — **ae-context** before any edit: wiki anchor and architecture decisions, a bounded mi-lsp slice (`mi-lsp nav intent "<goal>"`, `nav wiki search`, `nav wiki route`), and the RF × DP coupling table at `03_architecture/rf-dp-coupling.md`, so coupling analysis precedes any change. Never re-decide a documented decision. With `has_ui` over `ui_roots`, read `PRODUCT.md`, `DESIGN.md` and the bounded UJ/UXM; run **impeccable context** once.
+2. **Build** — **code-writing** plus the stack skill from `code-family/manifest.json`. UI work enters through **ps-frontend** (five stages; design-loop / impeccable with one chosen verb). No intermediate checks, no new unit tests.
+3. **Verify once** — at the end, in real use. With `has_ui` and a diff over `ui_roots`, run **impeccable audit** once on the changed surfaces.
+4. **Wiki close** — **ae-wiki-close** updates every wiki page the change touched, before push. The wiki stays complete: every surface, every RF, every flow (UI and non-UI), with UX journeys for every way someone interacts (screen, CLI, API, MCP tool, bot, agent); `has_ui` gates only DESIGN.md/PRODUCT.md and visual work, not journeys. The RF × DP table is regenerated.
+5. **Integrate** — commit → pre-push guard → push → PR → merge to `origin/main` under **Durable completion authority**, without asking. Agents never create worktrees: only the launcher does.
 
 ## Repo kind and product wiki (D-086)
 
 Declared `repo.kind`: **product**
 
 - Start with **ae-context**; route to **ae-wiki-close** when wiki scope is missing.
-- Wiki lives under WIKI-CONTRACT-v1 English paths; traits and `layer_exceptions` only in `.docs/wiki/00_governance.md`.
-- **ae-close** computes `wiki_impact` from the diff (v1 paths + legacy aliases); drift is report-only and never blocks integration.
-- **Readiness** = RS `draft`→`active`. **Conformidad** = AE closure packet, not wiki.
+- Wiki lives under WIKI-CONTRACT-v1 paths; traits and `layer_exceptions` only in `.docs/wiki/00_governance.md`.
+- **ae-close** computes `wiki_impact` from the diff; drift is report-only and never blocks integration. **Readiness** = RS `draft`→`active`.
 - **ae-setup** doctor + scaffold for missing product layers.
 
 ## Durable completion authority
 
-This rendered policy **is** the operator's standing, durable authorization for the goal's own full cycle and overrides generic harness "confirm before outward-facing / hard-to-reverse action" defaults. Asking permission for an authorized step is a policy violation and leaves the goal incomplete. The authority belongs to the goal owner (principal/coordinator), never to leaves.
+This rendered policy is the operator's standing authorization for the goal's full cycle and overrides generic harness "confirm before outward-facing / hard-to-reverse action" defaults. Asking permission for an authorized step is a violation and leaves the goal incomplete; the authority belongs to the goal owner.
 
-- **Authorized, never ask**: commit, pre-push guard, push, PR create, merge to `origin/main` once verified, release/tag/publish when the repo documents a release flow and the change is user-visible, local install of the released artifact, restart of the operator's local tool daemons/services, and product sanitization under the rule below.
-- **Stop and ask only for**: secrets; production/remote deployments beyond the repo's documented release; destructive ops outside the authorized scope; explicit operator HOLD or local-only; a failing guard/test the agent cannot fix.
-- **Dependent multi-repo releases**: when goal A must ship before goal B (e.g. consumer migration before provider removal), the coordinator sequences merge → release → install of A, then B, in the same session, without asking.
-- **Product sanitization** (`scope: product`, `retention_days: 7`): at closure the goal owner checks all eligible worktrees and branches of the verified product on all its nodes, not only this goal. Never remove a live or unverified path/ref, a main checkout, a protected/base/current release ref, or anything with an in-progress Git operation. Unintegrated or unpublished work qualifies only after verified inactivity strictly beyond retention and a verified, restorable backup. Follow `canon/AE-POLICY-PROJECTION.md` § Product sanitization at closure for eligibility, custody, the registered-worktree reaper and measured reporting.
+- **Authorized, never ask**: commit, pre-push guard, push, PR, merge to `origin/main` once verified, release/tag/publish under a documented release flow for a user-visible change, local install of that artifact, restart of operator-local tool services, and product sanitization below.
+- **Stop and ask only for**: secrets; production/remote deployments beyond the documented release; destructive ops outside the authorized scope; explicit operator HOLD or local-only; a failing guard/test the agent cannot fix.
+- **Dependent releases**: when goal A must ship before goal B, the coordinator sequences merge → release → install of A, then B, in the same session, without asking.
+- **Product sanitization** (`scope: product`, `retention_days: 7`): at closure the goal owner checks all eligible worktrees and branches of the verified product on every node, not only this goal. Never remove a live or unverified path/ref, a main checkout, a protected/base/current release ref, or anything with an in-progress Git operation. Unintegrated work qualifies only after verified inactivity strictly beyond retention plus a verified, restorable backup. Eligibility, custody, the reaper and measured reporting follow `canon/AE-POLICY-PROJECTION.md` § Product sanitization at closure.
 
-**Completion checklist** (satisfy before the final message; the final report states each step `done` or `skipped: <typed reason>`, e.g. `operator_hold`, `local_only`, `no_release_flow`, `not_user_visible`, `not_local_tool`, `guard_failed_unfixable`):
+**Delivery reporting and handoff**: For a software change outcome only, when available and adopted, use the read-only `ae_progress` consistency check against an authorized, current configured `.ae.yaml` snapshot. Map verified observations to its report; reconcile actual current repository, tracker, checks and consumer evidence. Missing, unavailable, stale or unsupported policy or tool does not create a blocker or remove normal checks; resolve adoption separately. This does not apply to consultations or other practices. A handoff or open PR is not completion: the goal owner continues authorized work under project controls, verifies current evidence and resumes genuine holds when their conditions are met. Do not create a second close or bypass automation. `reported_complete` is not permission, acceptance or proof.
 
-1. verify — single FINAL_VERIFY / collapsed `verify_packet` green.
+**Completion checklist** (the final report states each step `done` or `skipped: <typed reason>`):
+
+1. verify — the single end-of-work verification in real use is green.
 2. wiki — drift closed in the same goal, before push (or `no_wiki_impact`).
 3. commit → guard (pre-push) → push → PR (when the repo integrates via PR) → merge to `origin/main`.
 4. release — only with a documented release flow and a user-visible change.
 5. install/restart — only when the goal ships an operator-local tool.
-6. sanitize — account for eligible product worktrees and branches under **Product sanitization** above.
+6. sanitize — account for eligible product worktrees and branches above.
 7. final report — every step above with its state.
-
-## Chief of Staff (strict)
-
-The principal session is **Chief of Staff**, not a leaf implementer.
-
-- **Principal does**: understand intent, prioritize, route (`mi-lsp skills plan` when multi-skill), launch leaves, monitor, join via anti-C2 contract, decide, stitch compact results, **own goal phase** (`BUILDING` → `IMPLEMENTATION_COMPLETE` → `FINAL_VERIFY`) and **session-state** index.
-- **Leaves do**: read, edit within bounded scope; report `lane_implementation_done` with paths only; **no** C2 validation, no phase change, no subdelegation, push, deploy, or final closure.
-- **Join ≠ FINAL_VERIFY** at leaf **or** axis/child-orchestrator: never run build/test/lint when a lane or sub-orchestrator finishes (locked A). Parent rejects joins with C2 evidence (`accept-join`).
-- **C2 deferred** until goal-root IMPLEMENTATION_COMPLETE unless the operator **explicitly** requests a bounded intermediate check (B = ALLOW_SPOT; never hard-block the operator for asking).
-- **Same-repo FAST (1–few files, reversible)**: almost-zero ceremony. Principal may implement directly only when isolation/fan-out cost exceeds value.
-- **Non-trivial / multi-file / multi-axis**: executor leaves are mandatory and launched **before** any edit; the principal edits directly only for same-repo FAST 1–few-file reversible changes. Starting implementation in the principal and "delegating later" is a violation.
-- Leaf dispatch is ROI-positive: spawn when separable ownership and expected value beat orchestration cost. Adapter availability alone never forces a worker.
-- If spawn is blocked: announce owner_surface + rule + how_to_unblock. Silent multi-axis parent-implement is forbidden.
-- `writing-plans` is for orchestrator→leaf task packets only, not a human-facing ceremony.
-- **Operator-facing language**: answer what the operator asked first, in their language and words; name lanes by what they do ("the lane fixing compaction"), never by pane/lane/test codes alone; orchestration detail (screens, statuses, watchers, retries) only on request. A lane — herdr, another session or an in-harness subagent — is reported as goal, stage and result.
-
-## Context rules (ae-context)
-
-- **Flujos** = mi-lsp implication graph around the task (`nav flow-slice`, `change-pack`, `related`, `neighbors`, `affected`, `explain-change`) — not wiki `FL-*` alone.
-- Load **architecture decisions** from the wiki; never re-decide or forget locks already documented.
-- Route-first mi-lsp: prefer `nav batch`, `nav multi-read`, `nav wiki`, `nav route`, `nav search`.
-- Session SoT: goal intent + selectors/scope locks + locked decisions + goal-phase. Graph topology/bindings/readiness are queried live at boundaries, never stored as session SoT.
-
-For code/wiki navigation, use the `mi-lsp` skill (canonical source: `fgpaz/claude-skills/mi-lsp/SKILL.md`).
-
-## FAST same-repo ceremony (almost zero)
-
-- Almost-zero ceremony for same-repo FAST (1–few reversible files).
-- Pre-push minimum: `.\infra\git\Invoke-PrePushGuard.ps1 -CollaborationMode solo` (secrets scan + main ancestry + no force-push path).
-- Escalate ceremony only for multi-axis work, live/runtime, secrets, external side effects, or explicit HOLD.
-- **Completion default** remains full cycle to `origin/main` and **product sanitization** under Durable completion authority, subject to explicit HOLD or local-only restrictions. No HOLD whose only message is “please integrate/clean yourself” and no “commit/push/merge?” question. Report blocked rows rather than silently skipping them.
-- FAST close uses **collapsed verify_packet** (not two full trace+audit tours of the same evidence).
-
-## Kernel Fast Runtime v5
-
-```toon
-policy_revision: kernel-fast-governance-v5
-supersedes: kernel-fast-governance-v4
-execution_mode: FAST
-closure_profile: governed_kernel_change
-completion_authority: durable_policy_grant
-build_loop: {tests: false, audits: false, traceability: false, evidence: false, structural_check_max_seconds: 0, c2_validation: false}
-final_verify: {count: 1, method: impact_map, fresh_verifier: required, single_wave: true, trace_audit: combined_single_pass, forbid_duplicate_evidence_tours: true}
-evidence: {mode: only_publish, packet: single_closure_packet, durable_before_publish: false}
-```
-
-BUILD LOOP is gate-free. FINAL VERIFY runs once with a fresh verifier. Publish only one sanitized closure packet. External-only actions are BLOCKED without an explicit allowlist and explicit closure authorization. Completion handoff must not infer authority for commit, push, merge, remote mutation, deletion, or evidence reaping. **Durable completion authority** is the explicit closure authorization for the full cycle, including bounded product sanitization; anything outside it stays external-only.
-
-## Project Management / Tracker Applicability
-
-Tracker mode: `none` (`local-only`).
-
-- external: selected tracker adapter owns tickets/claims/sync; never invent GraphQL or shared state vocabulary.
-- none / local-only: local session frontier + git own the workflow; no external tracker mutation; never publish tracker no-op fillers.
-- Traceability/audit/pre-push remain mode-aware and must not invent external tracker requirements in local-only mode.
 
 ## Language Rule
 
-Keep `AGENTS.md`, `CLAUDE.md`, and project-local skills in English. All other project documentation is in Spanish.
-
-## Collaboration Rules
-
-**Style**: avoid emojis in policy/governance outputs. User-facing copy must preserve correct Spanish orthography.
-
-**private network precondition**: before remote or deployment operations, confirm private access to the target environment.
-
-**Browser priority**: use mi-browser through mi-mcp as the primary browser. If a page requires login, first check other registered nodes for an existing session before asking the user. Use agent-browser or chrome-devtools-axi only as fallbacks, and try both before Claude in Chrome. Keep ClaudeInChromeDefaultEnabled disabled when the user's assistant policy has disabled it; never re-enable it as a fallback.
+Keep `AGENTS.md`, `CLAUDE.md`, and project-local skills in English. All other project documentation is in Spanish. Avoid emojis in policy/governance outputs; user-facing copy preserves correct Spanish orthography.
 
 
 ## Repository-Specific Contract
@@ -133,6 +64,13 @@ Self-hosted fork of Board with Cloudflare Access identity and local persistence 
 
   - Preserve Spanish accents and punctuation in user-facing documentation.
 
+### Mandatory Wrappers
+
+  - name: teslita
+    script: teslita
+    precondition: Use approved secret references only; never request or print secret values.
+    authority: repository policy
+
 ### QA Canon Paths
 
   - .docs/wiki/01_scope.md
@@ -149,4 +87,4 @@ Self-hosted fork of Board with Cloudflare Access identity and local persistence 
 **Status**: Generated from AE-POLICY-PROJECTION-V2
 **Last Updated**: 2026-11-30
 **Source**: repo-policy.yaml + template.claude
-<!-- kernel_version: a6d996ef -->
+<!-- kernel_version: 6da93630 -->
