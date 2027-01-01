@@ -109,7 +109,7 @@ export function boardTools(withMatches=false) {
     es:['buscar entregas relacionadas','consultar dependencias'], en:['find related work','find dependencies'],
   }, {
     ...TASK_READ, name:'board_work_context', context:true,
-    description:'Resume a task: current card, owner, assignment, dependencies, explicit decisions, replies, evidence and recent changes. No inferred approval.',
+    description:'Resume a task: current card, owner, assignment, dependencies, explicit decisions, replies, evidence and recent changes. No inferred approval. To record a decision, reply with labels kind=decision and, when they apply, scope, source, amends or supersedes (message IDs). kind=note with intake=scope is listed apart as a possible unclassified decision.',
     es:['retomar una entrega','recuperar el contexto de una tarea'], en:['resume work on a task'],
   }]
 }
