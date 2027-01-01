@@ -61,3 +61,11 @@ La imagen 0.57 no cerró con SIGTERM en 120 segundos; se forzó la detención y 
 `server.mjs` rechaza al arrancar el lector privado (`BOARD_PRIVATE_READER`), el canario de avisos y las proyecciones (`BOARD_CAVERNA`, `BOARD_CAVERNA_PUBLICATION`). Producción los tenía apagados. #75339 pidió mantener apagada la entrega nueva a Pi, no retirar estas capacidades: la guarda viene del candidato de ensayo y no hay una aprobación explícita para el canario ni las proyecciones.
 
 Quedan en `main` los módulos, pero sin cablear: no se montan el filtro del lector ni su escucha privada, `local()` no recibe el selector del canario y `board()` no recibe `finalAccess`. La última versión que las cablea es `b7cbefa6` (imagen `sha256:abff5b11…`). Quitar solo la guarda no las restituye y dejaría las proyecciones y el lector sin el recorte de permisos: hay que rediseñar ese cableado sobre 0.89.0 y probarlo antes de encender cualquiera.
+
+### Corrección propuesta de PR74 (#31464/76439, no desplegada)
+
+- Lector: la escucha privada usa autenticación de dispositivo separada, credencial interna por petición, `x-board-can` limitado al canal y lectura, y comprobación de generación y vigencia antes de soltar la respuesta. Seis casos sintéticos en `test/device-reader.test.mjs`, incluida revocación y reposición. No acredita un consumidor real.
+- Avisos: selector fijo sobre `thread(id)`, sin entregar el hilo ni elegir otra respuesta. `test/canary-read.test.mjs` cubre una respuesta entre otras, destino incorrecto, aborto y borrado; no prueba el transporte completo. No se confirmó entrega alguna.
+- Proyecciones: siguen rechazadas al arrancar. `authenticate` identifica, el límite de permisos sólo recorta y `Trust.decided` no recibe la persona. Hace falta aplicar la unión sólo a la persona verificada, antes de recortar, también al reevaluar tras el vencimiento. No sustituirla por permisos persistentes. El parche de identidad aprobado no cubre este cambio.
+
+Nada de esto activa Pi, agrega un consumidor ni cambia la configuración de producción.

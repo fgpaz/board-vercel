@@ -6,7 +6,7 @@
 // to start), the two literal POST paths, the one `Authorization` occurrence, the exact
 // `sub`/`device` match before the project photo is consulted, and the timing of the single read.
 //
-// What it does not own: the message the canary delivers (sealed into Board at `local()`
+// What it does not own: the message the canary delivers (sealed into the adapter at server
 // construction, so no request chooses it), who may serve it (a fixed verified principal), and
 // delivery state (Board's own store). There is no grant, no Access fallback, no role check, no
 // channel scan and no read by ID for a caller: the narrow reader takes only a signal.
@@ -44,7 +44,7 @@ function required(env, name) {
  * complete fixed composition. An unknown mode, a missing or malformed piece refuses to start:
  * there is no half-configured mount and no fallback.
  *
- * `selector` is the immutable Board selector handed to `local()`; the rest is this transport's
+ * `selector` is the immutable Board selector handed to the fixed reader; the rest is this transport's
  * identity. No value here is ever read from a request.
  */
 export function canaryNoticesV1Config(env = process.env) {
@@ -78,7 +78,7 @@ export function canaryNoticesV1Config(env = process.env) {
  * Builds the mount over the pieces it doesn't own.
  *
  * `custody` is the read-only face of the membership photo (`resolveCavernaSubject` and nothing
- * that writes); `readCanary(signal)` is Board's narrow canary read, composed at `local()` and
+ * that writes); `readCanary(signal)` is Board's narrow canary read, composed at startup and
  * taking only a signal. Neither is a general capability: no request names a message, a channel,
  * a destination or a principal.
  *

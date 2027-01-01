@@ -76,6 +76,8 @@ The route is published in `/openapi.json` (the server adds it to upstream's docu
 
 ### The project copy (`src/project-projection.mjs`)
 
+**Unavailable on Board 0.89.0.** The server refuses both project flags. The following describes the previous integration, not instructions for enabling it. The membership photo and Caverna API are separate.
+
 Caverna is the authority on projects and their members. Board keeps its own copy of that directory and applies it at the one boundary every operation already uses: the `Access` a request resolves, in `createAuthority` (`packages/board/src/server/auth.ts`). It is one union per request on top of the grants, restricted to `project/<slug>/` patterns; `explain` answers from the same access, so explaining and deciding never disagree. Grants stay the authorization engine everywhere else, and an administrator's `*` still loses to the closed `project/` family.
 
 **It is off by default and applies nothing by itself.** An HTTP publication receiver exists but is a second, separate switch, also off by default (see [Publishing the project copy](#publishing-the-project-copy-post-apiv1boardprojectsprojection)); without it a snapshot reaches the copy only in-process. With `BOARD_CAVERNA` unset or `off`, nothing reads `projection.db` and no request changes. Turning it on takes `BOARD_CAVERNA=on`, `BOARD_CAVERNA_TENANT=<one tenant>` and an explicit `BOARD_CAVERNA_LEASE_MS` (1..600000, the receiver's own measured budget; there is no default). With it on and no copy applied, `project/` stays as closed as it is now.
@@ -119,7 +121,7 @@ Off by default. `BOARD_NOTICES_V1=on` enables one notices canary in the wrapper:
 
 It requires the complete fixed composition or the process refuses to start: `BOARD_NOTICES_V1_MESSAGE_ID` (positive integer), `BOARD_NOTICES_V1_CHANNEL`, `BOARD_NOTICES_V1_DESTINATION`, `BOARD_NOTICES_V1_PRINCIPAL`, and the Caverna token configuration `BOARD_NOTICES_V1_CAVERNA_ISSUER`, `_JWKS_URI`, `_AUDIENCE`, `_TENANT`, `_CLIENT_ID`, `_SUB`, `_DEVICE`. It also needs the membership photo on (`BOARD_MEMBERSHIP_PHOTO=on`), because it authenticates against the current project photo. Values are configured by reference; never commit or log them.
 
-One `Authorization: Bearer` occurrence is verified against the Caverna issuer; `sub` and `device` must match exactly, and the current photo must bind that account. Anything else is `401`; a missing, stale or foreign photo is `503`; another principal is `403`. The message is read by Board through a capability sealed at `local()` construction, with no read by ID for the caller and no channel scan. Behavior and limits: [.docs/wiki/07_technical/TECH-BOARD-AVISOS-V1-CANARIO.md](../../.docs/wiki/07_technical/TECH-BOARD-AVISOS-V1-CANARIO.md).
+One `Authorization: Bearer` occurrence is verified against the Caverna issuer; `sub` and `device` must match exactly, and the current photo must bind that account. Anything else is `401`; a missing, stale or foreign photo is `503`; another principal is `403`. The message is read by Board through a fixed adapter over `board.thread()` that selects only the configured ID and drops every other field except the notice payload and selector, with no read by ID for the caller and no channel scan. Behavior and limits: [.docs/wiki/07_technical/TECH-BOARD-AVISOS-V1-CANARIO.md](../../.docs/wiki/07_technical/TECH-BOARD-AVISOS-V1-CANARIO.md).
 
 ### Sensitive configuration keys
 

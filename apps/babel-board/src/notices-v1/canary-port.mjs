@@ -45,6 +45,35 @@ const nonEmpty = (value) => typeof value === 'string' && value.length > 0 && !va
  * The single Board message this port may ever deliver, or null when it is not exactly the canary
  * message: wrong ID, channel, deletion, `to`, kind or marker, or a body outside the content bound.
  */
+// Board 0.89 returns a thread even when the configured ID is a reply.
+// Keep the handle private, discard all siblings and never fall back to the root.
+export function fixedCanaryRead(board, { messageId, channel, destination }) {
+  const id = String(messageId)
+  return async signal => {
+    signal.throwIfAborted()
+    let abort
+    const deadline = new Promise((_, reject) => {
+      abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+    })
+    try {
+      const { message, replies } = await Promise.race([board.thread(id), deadline])
+      signal.throwIfAborted()
+      const selected = message.id === id ? message : replies.find(reply => reply.id === id)
+      if (!selected || selected.deleted !== false) return null
+      const valid = canaryMessage({ ...selected, id: messageId }, { messageId, channel, destination })
+      if (!valid) return null
+      return { id: messageId, channel, deleted: false, text: valid.content,
+        labels: { to: destination, kind: CANARY_KIND, [CANARY_MARKER.key]: CANARY_MARKER.value } }
+    } catch (error) {
+      if (error?.status === 404) return null
+      throw error
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
+  }
+}
+
 function canaryMessage(message, { messageId, channel, destination }) {
   if (message === null || typeof message !== 'object' || Array.isArray(message)) return null
   if (message.id !== messageId) return null
