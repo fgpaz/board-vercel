@@ -32,6 +32,7 @@ import { boardOperationScope } from './board-operations.mjs'
 import { boardMcp, boardTools, MCP_PATHS } from './mcp.mjs'
 import { createMcpObserver } from './mcp-observe.mjs'
 import { closeBoard, pendingWork } from './close-board.mjs'
+import { idempotentWrites } from './idempotency.mjs'
 import { executorThreadMount } from './executor-thread-mount.mjs'
 import { observationStore } from './observation-store.mjs'
 import { MEMBERSHIP_PATH, membershipPhotoConfig, membershipRoute } from './board-membership-route.mjs'
@@ -168,7 +169,8 @@ const shareGroup = grupos(app, issuer)
 
 // Board's own tool list for the common connector: there only with the Caverna API on.
 const history = protectedBoard ? legacyPosts(dataDir) : null
-const postLedger = protectedBoard ? registro(join(dataDir, 'mcp-posts.sqlite')) : null
+const postLedger = registro(join(dataDir, 'mcp-posts.sqlite'))
+const writes = idempotentWrites({ ledger: postLedger, path: request => mountRelative(new URL(request.url).pathname) })
 // Opt-in test outbox; this fixture is not a production telemetry receiver.
 const matchTrial = process.env.BOARD_TEST_MATCHES==='on'
 const observations = protectedBoard && process.env.BOARD_TEST_OBSERVATIONS === 'on'
@@ -209,7 +211,7 @@ const inspectorBoard = new Proxy(app, {
       if (as !== null && as !== undefined && profile) headers.set('x-board-profile', profile)
       const request = new Request(new URL(path, boardUrl.origin), { ...requestInit, headers })
       const checked = await editBodyGuard(request)
-      return checked instanceof Response ? checked : receipts.gone(checked, await files.fetch(checked), app)
+      return checked instanceof Response ? checked : receipts.gone(checked, await writes(checked, r => files.fetch(r)), app)
     }
     const value = Reflect.get(target, key, target)
     return typeof value === 'function' ? value.bind(target) : value
@@ -556,7 +558,7 @@ async function dispatch(incoming, outgoing, origin) {
       ? await inspectorContext.run(request, () => inspect(request))
       : await (async () => {
         const checked = await editBodyGuard(request)
-        return checked instanceof Response ? checked : receipts.gone(checked, await files.fetch(checked), app)
+        return checked instanceof Response ? checked : receipts.gone(checked, await writes(checked, r => files.fetch(r)), app)
       })()
     const responseHeaders = Object.fromEntries(response.headers)
     if (response.status === 401 && protectedBoard && !responseHeaders['www-authenticate'])
