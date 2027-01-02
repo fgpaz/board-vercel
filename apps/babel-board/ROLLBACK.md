@@ -14,6 +14,7 @@ Before deployment, capture the current Dokploy revision and confirm the schedule
 Board owns the integration freeze, release manifest and decision to resume. Infra owns the named operator turn, storage and checks on Dokploy. Confirm the old and new images are retrievable by digest, verify the matched Apps return, and name a witness and a second communications path before announcing the window. Use the previous digest recorded below.
 
 1. Drain requests, claims and automation. Freeze pushes, manual deploy/redeploy, schedules and retries. Check Dokploy deployment history and queue by Compose ID under that exclusion, including delayed work. Recheck immediately before stopping; an empty queue alone is not exclusion.
+For the #71976/79214 release there is no schema change: no new copy and no forced stop are authorized or needed; announce, wait for Infra's start, and return by image to the previous digest on the existing volume. Steps 2 to 4 below are the record of the PR76 cut.
 2. For PR76 only (#71935/78641, #78677), wait for Infra's start and T3 acknowledgements of the write freeze. Verify the effective image, mount, single writer, available space and permissions. Infra's independent local unit stops only the outgoing b4463ac8 instance with a 120 s deadline. Forced stop after that deadline is authorized only for this exit. Require stopped state, no OOM, no restart or other writer; exit 137 is acceptable only in that case. Do not require all proxy connections to disappear.
 3. Make one cold copy of the complete volume on the host, including SQLite journals and WAL. Never remove journals. Verify the file manifest, hashes and read-only integrity checks for both databases on the copy. Same-disk copies do not cover host loss. Do not merge until Infra confirms success over T3.
 4. If verification fails, do not merge or repeat the copy. Infra resumes the previous container on the existing volume after confirming no other writer. Preserve all accepted writes. Neither Pi nor the C5 reader is activated by this release.
@@ -24,10 +25,10 @@ Board owns the integration freeze, release manifest and decision to resume. Infr
 
 | What | Value |
 |---|---|
-| Build source | `78d072ef2556eacc99a22db9a29a911534472fcf` — Board 0.89.0, private readers and canary off by default |
+| Build source | `b0497d1e387128c99dde94a1b2e54c94ea3f6c32` — Board 0.89.0, HTTP `idempotencyKey` honoured |
 | Release config | Commit de `main` que fija el digest en `compose.yaml` |
 | Image (candidate) | Use `services.board.image` in `compose.yaml` only after the registry receipt matches it and it differs from the previous image. Otherwise stop. |
-| Previous image | `127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512` (release `cbe4852f`) |
+| Previous image | `127.0.0.1:5000/babel-board/board@sha256:d0bb7391d7326f380edf7bf22a5cdf49ff7dd29023a0d70b6a7a82cfb4a9d4ad` (release `5b15b7f2`) |
 
 Never write a digest no read produced: it comes from the publish step (`@sha256:` printed by the push) or an immutable read of the same reference, never from a tag, a default, `latest` or a local Docker image ID. A proposal or an earlier note is not proof of the immutable digest.
 
@@ -38,7 +39,7 @@ Both images use 0.89.0 with the same storage format. If rollback is needed after
 ```yaml
 services:
   board:
-    image: 127.0.0.1:5000/babel-board/board@sha256:b4463ac8151a70a35ceca57276ca118bb491afe18753c2122a39aa5a181f5512
+    image: 127.0.0.1:5000/babel-board/board@sha256:d0bb7391d7326f380edf7bf22a5cdf49ff7dd29023a0d70b6a7a82cfb4a9d4ad
 ```
 
 This is the only lane confirmed for this deployment. A push to `main` composes this exact file, so the same Compose project, its `dokploy.*` deployment labels, the checkpoint Dokploy keeps and the external `babel-board-node-data` volume all stay as they are; nothing builds, no tag is involved and no parallel service appears. One writer: no other push, manual deploy or container change while it runs. Record the previous digest before the change and the new one after it; both stay in the registry by digest.
