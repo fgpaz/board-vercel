@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import Ajv2020 from 'ajv/dist/2020.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
@@ -363,11 +364,17 @@ test('AC-01: the published tools are the routes a person token is served, and ea
     boardTools().filter((tool) => !tool.taskCard && !tool.related).map((tool) => `${tool.method} ${tool.path} ${tool.write}`),
     served.map((op) => `${op.method} ${op.path} ${op.scope === 'board:write'}`),
   )
+  const schemas = new Ajv2020({ strict: false, validateFormats: false })
   for (const [index, tool] of tools.entries()) {
     assert.equal(tool.annotations.readOnlyHint, !boardTools()[index].write)
     const phrases = tool._meta['com.contedi/intenciones']
     assert.ok(phrases.es.length && phrases.en.length, tool.name)
     assert.equal(tool.inputSchema.type, 'object')
+    const help = tool._meta['com.contedi/ayuda']
+    assert.equal(help.scope, tool.annotations.readOnlyHint ? 'board:read' : 'board:write')
+    assert.equal(help.effect, tool.description)
+    assert.ok(help.recovery.length, tool.name)
+    assert.ok(schemas.validate(tool.inputSchema, help.example), tool.name + ': ' + schemas.errorsText())
   }
   // The connector lists with a read token and asks for write only to call a write.
   assert.deepEqual(await list({ scope: 'board:read' }), tools)
