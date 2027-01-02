@@ -5,7 +5,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { decodeJwt } from 'jose'
 import Ajv from 'ajv'
-import { MATCH_TRIAL, MCP_OPERATIONS, BOARD_WRITE_SCOPE, parseBoardScopes } from './board-operations.mjs'
+import { operationHelp } from './mcp-help.mjs'
+import { MATCH_TRIAL, MCP_OPERATIONS, BOARD_READ_SCOPE, BOARD_WRITE_SCOPE, parseBoardScopes } from './board-operations.mjs'
 
 export const MCP_PATHS = Object.freeze(['/mcp', '/api/board/mcp'])
 /** The `_meta` key clients read for search phrases. */
@@ -13,6 +14,7 @@ export const DISCOVERY_META = 'com.contedi/intenciones'
 /** An internal credential, one per MCP request; public ingress refuses anything that carries it. */
 export const MCP_CREDENTIAL_PREFIX = 'board-private-mcp-'
 
+const requiredScope = tool => tool.write ? BOARD_WRITE_SCOPE : BOARD_READ_SCOPE
 const MAX_BODY_BYTES = 1_048_576
 import { workContext } from './work-context.mjs'
 import { searchRelated } from './mcp-related.mjs'
@@ -33,12 +35,12 @@ const PUBLISHED = {
   'POST /api/board/tasks/claim': ['board_task_claim_ready', 'Claim an eligible ready task; wait is at most 300 seconds', ['tomar tarea disponible'], ['claim ready task']],
   'POST /api/board/tasks/batch': ['board_tasks_batch', 'Create a batch atomically; reuse its id and content on retry', ['crear tareas en lote'], ['create task batch']],
   'GET /api/board/tasks/batch/{id}': ['board_tasks_batch_status', 'Read a created batch by id and optional request digest', ['consultar lote'], ['read task batch']],
-  'POST /api/board/tasks/{id}/fail': ['board_task_fail', 'Fail a task', ['tarea fail'], ['fail task']],
-  'POST /api/board/tasks/{id}/unblock': ['board_task_unblock', 'Unblock a task', ['tarea unblock'], ['unblock task']],
-  'POST /api/board/tasks/{id}/reopen': ['board_task_reopen', 'Reopen a task', ['tarea reopen'], ['reopen task']],
-  'POST /api/board/tasks/{id}/assign': ['board_task_assign', 'Assign a task', ['tarea assign'], ['assign task']],
-  'POST /api/board/tasks/{id}/needs': ['board_task_needs', 'Needs a task', ['tarea needs'], ['needs task']],
-  'POST /api/board/tasks/{id}/cancel': ['board_task_cancel', 'Cancel a task', ['tarea cancel'], ['cancel task']],
+  'POST /api/board/tasks/{id}/fail': ['board_task_fail', 'End the current claim and mark the task failed with a reason', ['registrar el fallo de una tarea'], ['fail task']],
+  'POST /api/board/tasks/{id}/unblock': ['board_task_unblock', 'Lift a hold; unmet dependencies still prevent claiming', ['desbloquear una tarea'], ['unblock task']],
+  'POST /api/board/tasks/{id}/reopen': ['board_task_reopen', 'Reopen a failed task, not a completed or canceled one', ['reabrir una tarea fallida'], ['reopen task']],
+  'POST /api/board/tasks/{id}/assign': ['board_task_assign', 'Set the assignee or clear it with null; this is not a claim', ['asignar una tarea', 'quitar responsable'], ['assign task']],
+  'POST /api/board/tasks/{id}/needs': ['board_task_needs', 'Replace the entire dependency list; [] removes all dependencies', ['cambiar dependencias de una tarea'], ['replace task dependencies']],
+  'POST /api/board/tasks/{id}/cancel': ['board_task_cancel', 'Cancel an unfinished task with a reason', ['cancelar una tarea'], ['cancel task']],
   'GET /api/board/schemas': ['board_schemas', 'List schemas', ['listar esquemas'], ['list schemas']],
   'GET /api/board/typing': ['board_typing_list', 'List typing with bounded wait', ['listar escritura'], ['list typing']],
   'GET /api/board/schedules': ['board_schedules', 'List schedules', ['listar programaciones'], ['list schedules']],
@@ -110,7 +112,7 @@ export function boardTools(withMatches=false) {
   }, {
     ...TASK_READ, name:'board_work_context', context:true,
     description:'Resume a task: current card, owner, assignment, dependencies, explicit decisions, replies, evidence and recent changes. No inferred approval. To record a decision, reply with labels kind=decision and, when they apply, scope, source, amends or supersedes (message IDs). kind=note with intake=scope is listed apart as a possible unclassified decision.',
-    es:['retomar una entrega','recuperar el contexto de una tarea'], en:['resume work on a task'],
+    es:['retomar una entrega','recuperar el contexto de una tarea','quién puede avanzar','qué se decidió','qué cambió'], en:['resume work on a task','who can proceed','what was decided','what changed'],
   }]
 }
 
@@ -397,19 +399,25 @@ export function boardMcp({ app, authenticate, send, context, origin, reservePost
     // asks for write only when it calls a tool that is not marked read-only.
     if (rpc.method === 'tools/list')
       return answer({
-        tools: tools.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: inputSchema(tool, document),
-          annotations: { readOnlyHint: !tool.write, openWorldHint: false },
-          _meta: { [DISCOVERY_META]: { es: tool.es, en: tool.en } },
-        })),
+        tools: tools.map((tool) => {
+          const schema = inputSchema(tool, document)
+          return {
+            name: tool.name,
+            description: tool.description,
+            inputSchema: schema,
+            annotations: { readOnlyHint: !tool.write, openWorldHint: false },
+            _meta: {
+              [DISCOVERY_META]: { es: tool.es, en: tool.en },
+              'com.contedi/ayuda': operationHelp(tool, schema, requiredScope(tool)),
+            },
+          }
+        }),
       })
 
     const tool = tools.find(item => item.name === rpc.params?.name)
     const dispatch = async () => {
       if (!tool) return {invalid:'unknown tool'}
-      const permission = tool.write ? BOARD_WRITE_SCOPE : 'board:read'
+      const permission = requiredScope(tool)
       if (!scopes.includes(permission)) return {denied:true, invalid:`insufficient_scope: ${tool.name} requires ${permission}`}
       if ((tool.name === 'matches' || tool.name === 'ack') && request.headers.has('x-board-can'))
         return {invalid:'a narrowed caller cannot run watchers'}
